@@ -32,14 +32,18 @@ universe, with the providers that are set up there (OpenAI,
 OpenRouter). Set in `.env`:
 
 ```sh
-LIGHTSPEED_API_URL=https://lightspeed.example.com
-LIGHTSPEED_UNIVERSE=my-universe
-LIGHTSPEED_API_TOKEN=...
+IMAGINATOR_LIGHTSPEED_URL=https://lightspeed.example.com
+IMAGINATOR_LIGHTSPEED_UNIVERSE=my-universe
+IMAGINATOR_LIGHTSPEED_TOKEN=...
 ```
 
 For the key, create a service user in Lightspeed, give it the role
 **Contributor** in that universe, and create an API key for it. A Lightspeed
 runtime on your own computer that asks for no login needs no key.
+
+On a machine that Lightspeed manages, you can set the three as variables of the
+environment instead, with the key as a retrievable credential. Set them before
+you start Imaginator there. `./ctl.sh up` listens on port 8080.
 
 New models appear on their own within ten minutes. If the list is empty or a
 provider is missing, the web app says why at the top of the page.

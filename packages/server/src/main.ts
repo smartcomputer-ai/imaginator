@@ -10,7 +10,7 @@ app.config.log(`imaginator server listening on ${url}`);
 app.config.log(`data dir: ${app.config.dataDir}`);
 app.config.log(app.config.auth ? 'auth: enabled (web password + API key for MCP/scripts)' : 'auth: disabled (open localhost tool; set AUTH_ENABLED=1 to require a login)');
 const { lightspeed, concurrency } = app.config;
-app.config.log(`images: ${lightspeed ? `Lightspeed at ${lightspeed.url}, universe ${lightspeed.universe}` : 'mock models (set LIGHTSPEED_API_URL for real ones)'}; ${app.registry.list().length} models, ${concurrency} at the same time`);
+app.config.log(`images: ${lightspeed ? `Lightspeed at ${lightspeed.url}, universe ${lightspeed.universe}` : 'mock models (set IMAGINATOR_LIGHTSPEED_URL for real ones)'}; ${app.registry.list().length} models, ${concurrency} at the same time`);
 
 let shuttingDown = false;
 async function shutdown(signal: string): Promise<void> {

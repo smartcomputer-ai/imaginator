@@ -1052,7 +1052,7 @@ on SSE events.
 ## 8. Configuration
 
 Env or `.env`: data directory, port, concurrency, and where Lightspeed is
-(`LIGHTSPEED_API_URL`, `LIGHTSPEED_UNIVERSE`, `LIGHTSPEED_API_TOKEN`). Without
+(`IMAGINATOR_LIGHTSPEED_URL`, `IMAGINATOR_LIGHTSPEED_UNIVERSE`, `IMAGINATOR_LIGHTSPEED_TOKEN`). Without
 an address, or with `IMAGINATOR_MOCK=1`, the mock models are used. Providers
 and models are set up in Lightspeed.
 

@@ -6,16 +6,22 @@ services:
     image: imaginator-dev:latest
     container_name: imaginator
     restart: always              # <- brings the app back when the VM boots
-    env_file: .env
+    env_file:
+      - path: .env
+        required: false
     environment:
       IMAGINATOR_PORT: "8080"
       IMAGINATOR_HOST: "0.0.0.0"
       IMAGINATOR_DATA_DIR: "/app/data"
       CHOKIDAR_USEPOLLING: "1"   # reliable file watching across the bind mount
+      # from the shell (e.g. variables of a Lightspeed machine) or from .env
+      IMAGINATOR_LIGHTSPEED_URL:
+      IMAGINATOR_LIGHTSPEED_UNIVERSE:
+      IMAGINATOR_LIGHTSPEED_TOKEN:
     ports:
       - "8080:8080"
     extra_hosts:
-      # for a Lightspeed on the same machine: LIGHTSPEED_API_URL=http://host.docker.internal:<port>
+      # for a Lightspeed on the same machine: IMAGINATOR_LIGHTSPEED_URL=http://host.docker.internal:<port>
       - "host.docker.internal:host-gateway"
     volumes:
       # live source: edit on the host, the server reloads itself

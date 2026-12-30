@@ -104,13 +104,13 @@ function intEnv(env: NodeJS.ProcessEnv, key: string, fallback: number): number {
   return Number.isFinite(n) ? n : fallback;
 }
 
-/** LIGHTSPEED_API_URL → where images come from. IMAGINATOR_MOCK=1 leaves it unused. */
+/** IMAGINATOR_LIGHTSPEED_URL → where images come from. IMAGINATOR_MOCK=1 leaves it unused. */
 export function loadLightspeedConfig(env: NodeJS.ProcessEnv = process.env): LightspeedConfig | undefined {
-  const url = env.LIGHTSPEED_API_URL;
+  const url = env.IMAGINATOR_LIGHTSPEED_URL;
   if (!url || boolEnv(env, 'IMAGINATOR_MOCK')) return undefined;
-  const universe = env.LIGHTSPEED_UNIVERSE;
-  if (!universe) throw new Error('LIGHTSPEED_API_URL is set but LIGHTSPEED_UNIVERSE is empty');
-  return { url, universe, ...(env.LIGHTSPEED_API_TOKEN ? { token: env.LIGHTSPEED_API_TOKEN } : {}) };
+  const universe = env.IMAGINATOR_LIGHTSPEED_UNIVERSE;
+  if (!universe) throw new Error('IMAGINATOR_LIGHTSPEED_URL is set but IMAGINATOR_LIGHTSPEED_UNIVERSE is empty');
+  return { url, universe, ...(env.IMAGINATOR_LIGHTSPEED_TOKEN ? { token: env.IMAGINATOR_LIGHTSPEED_TOKEN } : {}) };
 }
 
 export function loadConfig(overrides: ConfigOverrides = {}, env: NodeJS.ProcessEnv = process.env): ServerConfig {

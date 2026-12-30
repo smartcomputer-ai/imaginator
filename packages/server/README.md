@@ -9,7 +9,7 @@ Read `docs/DESIGN.md` at the repo root first.
 ## Run
 
 ```sh
-cp .env.example .env            # at the repo root; mock models until LIGHTSPEED_API_URL is set
+cp .env.example .env            # at the repo root; mock models until IMAGINATOR_LIGHTSPEED_URL is set
 pnpm --filter @imaginator/server dev      # tsx watch, http://127.0.0.1:4747
 pnpm --filter @imaginator/server test     # vitest, temp data dir per test
 pnpm --filter @imaginator/server typecheck
@@ -18,7 +18,7 @@ pnpm --filter @imaginator/server typecheck
 Config comes from env (`.env` at the repo root is loaded by `main.ts`):
 `IMAGINATOR_DATA_DIR` (default `./data`, relative to the repo root),
 `IMAGINATOR_PORT` (4747), `IMAGINATOR_CONCURRENCY` (8), and
-`LIGHTSPEED_API_URL`, `LIGHTSPEED_UNIVERSE` and `LIGHTSPEED_API_TOKEN`. The mock
+`IMAGINATOR_LIGHTSPEED_URL`, `IMAGINATOR_LIGHTSPEED_UNIVERSE` and `IMAGINATOR_LIGHTSPEED_TOKEN`. The mock
 models are used when no address is set, or with `IMAGINATOR_MOCK=1`. `createApp(overrides)` in `src/app.ts` boots the
 same thing programmatically (tests use it with a temp data dir).
 

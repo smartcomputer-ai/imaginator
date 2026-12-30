@@ -35,7 +35,7 @@ generation engine, and the command registry.
   transaction then emit events after commit.
 - Lightspeed is the only source of models and images. No provider adapters or
   provider keys here; what is missing is added in Lightspeed. Without
-  `LIGHTSPEED_API_URL` the server uses the mock, which costs nothing.
+  `IMAGINATOR_LIGHTSPEED_URL` the server uses the mock, which costs nothing.
 - Never hash anything that comes from the model list (defaults, dropped keys,
   limits): a changed list would order and pay for images again. See DESIGN
   §4.1.
