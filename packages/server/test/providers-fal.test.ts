@@ -32,6 +32,8 @@ const BANANA_EDIT = 'fal/fal-ai/nano-banana-2/edit';
 const KONTEXT = 'fal/fal-ai/flux-pro/kontext/max';
 const RECRAFT = 'fal/fal-ai/recraft/v3/text-to-image';
 const QWEN = 'fal/fal-ai/qwen-image';
+const GPT26 = 'fal/fal-ai/gpt-image-2.6-sunburst';
+const GPT26_EDIT = `${GPT26}/edit`;
 
 function req(overrides: Partial<ResolvedRequest> = {}): ResolvedRequest {
   return { model: SCHNELL, prompt: 'a lighthouse', inputs: [], count: 1, common: {}, settings: {}, droppedKeys: [], registryVersion: 'test', ...overrides };
@@ -225,6 +227,92 @@ describe('fal provider: pricing', () => {
     const { pricing: _dropped, ...legacyData } = ref.data;
     const legacy = { ...ref, data: legacyData };
     expect((await provider.resume!(legacy, ctx())).cost).toBeUndefined();
+  });
+});
+
+describe('fal provider: GPT Image 2.6 Sunburst', () => {
+  it('registers generation and reference-editing endpoints with honest raster capabilities', () => {
+    expect(registry.get(GPT26)!.capabilities).toMatchObject({
+      inputRoles: [], maxInputImages: 0, count: 10, outputFormats: ['png', 'jpeg', 'webp'],
+      commonKeys: ['aspectRatio', 'size', 'outputFormat'],
+    });
+    expect(registry.get(GPT26_EDIT)!.capabilities).toMatchObject({
+      inputRoles: ['init', 'reference'], minInputImages: 1, maxInputImages: 16, count: 10,
+    });
+    expect(registry.defaultsFor(GPT26)).toEqual({
+      background: 'auto', quality: 'high', reasoning_effort: 'high', enable_safety_checker: true,
+    });
+    expect(resolve({}, { model: GPT26_EDIT }).unsupported.join(' ')).toMatch(/requires an input image/);
+    expect(resolve({ inputs: Array.from({ length: 17 }, () => ({ asset: 'a1', role: 'reference' as const })) }, { model: GPT26_EDIT }).unsupported.join(' ')).toMatch(/maximum of 16/);
+    expect(resolve({ inputs: [{ asset: 'a1', role: 'reference' }] }, { model: GPT26 }).unsupported.join(' ')).toMatch(/text-only/);
+  });
+
+  it('maps quality, planning, transparent backgrounds, counts and reference URLs', () => {
+    const r = resolve(
+      { settings: { size: '1024x1024', seed: 42, outputFormat: 'png' }, inputs: [{ asset: 'a1', role: 'reference' }] },
+      { model: GPT26_EDIT, count: 2, settings: { background: 'transparent', quality: 'xhigh', reasoning_effort: 'medium' } },
+    );
+    expect(r.unsupported).toEqual([]);
+    expect(r.request.droppedKeys).toEqual(['seed']);
+    expect(buildInput(r.request, def(GPT26_EDIT), ['https://cdn.test/a1.png'])).toEqual({
+      prompt: 'a cat', image_size: { width: 1024, height: 1024 }, background: 'transparent',
+      quality: 'xhigh', reasoning_effort: 'medium', enable_safety_checker: true,
+      num_images: 2, output_format: 'png', image_urls: ['https://cdn.test/a1.png'],
+    });
+    expect(sizeFields(req(), def(GPT26_EDIT)).fields).toEqual({ image_size: 'auto' });
+    expect(sizeFields(req(), def(GPT26)).fields).toEqual({ image_size: 'landscape_4_3' });
+  });
+
+  it.each([
+    ['512x512', /at least 655360/],
+    ['3840x3840', /at most 8294400/],
+    ['2048x512', /aspect ratio/],
+    ['1000x1000', /multiples of 16/],
+    ['4096x1024', /between 16 and 3840/],
+  ])('rejects invalid custom dimensions %s before submission', (size, message) => {
+    expect(resolve({ settings: { size } }, { model: GPT26 }).unsupported.join(' ')).toMatch(message);
+  });
+
+  it('rejects unsupported formats, incompatible transparency/compression, masks and oversized prompts', () => {
+    expect(resolve({ settings: { outputFormat: 'jpeg' } }, { model: GPT26, settings: { background: 'transparent' } }).unsupported.join(' ')).toMatch(/transparent background/);
+    expect(resolve({}, { model: GPT26, settings: { output_compression: 80 } }).unsupported.join(' ')).toMatch(/output_compression/);
+    expect(resolve({ settings: { outputFormat: 'webp' } }, { model: GPT26, settings: { background: 'transparent', output_compression: 80 } }).unsupported).toEqual([]);
+    for (const outputFormat of ['gif', 'svg']) {
+      expect(resolve({ settings: { outputFormat: outputFormat as 'png' } }, { model: GPT26 }).unsupported.join(' ')).toMatch(/outputFormat/);
+    }
+    expect(resolve({ prompt: 'x'.repeat(32_001) }, { model: GPT26 }).unsupported.join(' ')).toMatch(/32000/);
+    expect(resolve({ inputs: [{ asset: 'a1', role: 'init' }, { asset: 'a2', role: 'mask', maskFor: 0 }] }, { model: GPT26_EDIT }).unsupported.join(' ')).toMatch(/mask/);
+  });
+
+  it('does not invent a per-image cost from fal variable billing units', () => {
+    expect(describeFalPricing(def(GPT26).pricing)).toBe('$1 per billing unit; variable units per request, cost estimate unavailable');
+    expect(estimateFalCost(def(GPT26).pricing, { settings: {}, outputPixels: [1024 * 1024] })).toBeUndefined();
+    expect(estimateFalCost(def(GPT26_EDIT).pricing, { settings: {}, outputPixels: [1024 * 1024, 1024 * 1024] })).toBeUndefined();
+  });
+
+  it.each([GPT26, GPT26_EDIT])('uses fal authentication and the queue lifecycle for %s', async model => {
+    const calls = queueServer(undefined, {
+      images: [{ url: 'https://fal.media/files/icon.png', content_type: 'image/png', width: 1024, height: 1024 }],
+    });
+    const c = ctx();
+    const inputs: ResolvedRequest['inputs'] = model === GPT26_EDIT
+      ? [{ asset: 'a1', role: 'reference' }, { asset: 'a2', role: 'init' }] : [];
+    const out = await provider.generate(req({
+      model, inputs, common: { size: '1024x1024', outputFormat: 'png' },
+      settings: { background: 'transparent', quality: 'high', reasoning_effort: 'high' },
+    }), c);
+    const submit = calls.find(call => call.init.method === 'POST' && call.url.startsWith('https://queue.test/'))!;
+    expect(submit.url).toBe(`https://queue.test/${def(model).endpoint}`);
+    expect((submit.init.headers as Record<string, string>).Authorization).toBe('Key fal-test');
+    expect(JSON.parse(submit.init.body as string)).toMatchObject({
+      image_size: { width: 1024, height: 1024 }, background: 'transparent',
+      quality: 'high', reasoning_effort: 'high', output_format: 'png', num_images: 1,
+      ...(model === GPT26_EDIT ? { image_urls: ['https://cdn.test/a1.png', 'https://cdn.test/a2.jpg'] } : {}),
+    });
+    expect(c.refs[0]!.model).toBe(model);
+    expect(refDataOf(c.refs[0]!).endpoint).toBe(def(model).endpoint);
+    expect(out.outputs).toHaveLength(1);
+    expect(out.cost).toBeUndefined();
   });
 });
 

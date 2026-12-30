@@ -93,12 +93,21 @@ export const OPENAI_MODELS: readonly OpenAIModelDef[] = [
     price: { textIn: 5, imageIn: 8, imageOut: 30 },
   },
   {
+    slug: 'chatgpt-image-latest',
+    name: 'ChatGPT Image (latest)',
+    description:
+      'The image model ChatGPT itself uses, tracking whatever is current. Preset sizes, quality up to high. Pricing is not published separately; costs are estimated at 2.5-family rates.',
+    qualities: BASE_QUALITIES,
+    customSizes: false,
+    price: { textIn: 5, imageIn: 8, imageOut: 30 },
+  },
+  {
     slug: 'gpt-image-2',
     name: 'GPT Image 2',
     description: 'April 2026 model with a reasoning stage. Custom sizes; quality low/medium/high.',
     qualities: BASE_QUALITIES,
     customSizes: true,
-    price: { textIn: 5, imageIn: 8, imageOut: 30 },
+    price: { textIn: 2.5, imageIn: 4, imageOut: 15 },
   },
   {
     slug: 'gpt-image-1.5',

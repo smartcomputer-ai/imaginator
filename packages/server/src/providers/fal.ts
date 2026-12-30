@@ -71,10 +71,19 @@ const SIZE_PRESETS: Record<string, string> = {
   '9:16': 'portrait_16_9',
 };
 
+type CustomSizeRule = {
+  min: number;
+  max: number;
+  step?: number;
+  minPixels?: number;
+  maxPixels?: number;
+  maxAspectRatio?: number;
+};
+
 /** How a fal endpoint takes its output dimensions. */
 type SizeMode =
   /** `image_size`: preset name or `{ width, height }`. */
-  | { kind: 'image_size'; custom: { min: number; max: number; step?: number }; default?: string }
+  | { kind: 'image_size'; custom: CustomSizeRule; default?: string }
   /** `aspect_ratio` enum only; optional `resolution` enum. */
   | { kind: 'aspect_ratio'; ratios: readonly string[]; default?: string; resolutions?: readonly string[] };
 
@@ -97,6 +106,8 @@ type ImageInputMode =
  * rounded up per image.
  */
 export type FalPricing =
+  /** fal reports a unit rate, but the response does not expose the billed unit count. Never guess a per-image charge. */
+  | { kind: 'variable_units'; usd: number }
   /** Flat rate per output image. */
   | { kind: 'per_image'; usd: number }
   /** Per output megapixel, rounded up per image. */
@@ -132,6 +143,8 @@ export function estimateFalCost(pricing: FalPricing, input: FalCostInput): numbe
   const n = input.outputPixels.length;
   if (n === 0) return undefined;
   switch (pricing.kind) {
+    case 'variable_units':
+      return undefined;
     case 'per_image':
       return roundUsd(pricing.usd * n);
     case 'per_megapixel': {
@@ -172,6 +185,8 @@ function fmtUsd(usd: number): string {
 /** One-line description of a price for model pickers. */
 export function describeFalPricing(pricing: FalPricing): string {
   switch (pricing.kind) {
+    case 'variable_units':
+      return `${fmtUsd(pricing.usd)} per billing unit; variable units per request, cost estimate unavailable`;
     case 'per_image':
       return `${fmtUsd(pricing.usd)} per image`;
     case 'per_megapixel':
@@ -237,6 +252,8 @@ export interface FalModelDef {
   /** List price from the endpoint's fal page; the source of the per-generation cost estimate. */
   pricing: FalPricing;
   concurrency?: number;
+  /** Additional endpoint-specific validation beyond the shared capabilities. */
+  validateRequest?: (req: ResolvedRequest) => string[];
 }
 
 const safetyTolerance6 = z.enum(['1', '2', '3', '4', '5', '6']);
@@ -250,7 +267,64 @@ const fluxProSettings = z.object({
 
 const IMAGE_SIZE_PRESET_RATIOS = Object.keys(SIZE_PRESETS);
 
+// Raster support only: the asset store does not yet ingest SVG or animated GIF.
+// Source: fal.ai/models/fal-ai/gpt-image-2.6-sunburst[/edit]/api
+const gptImage26Settings = z.object({
+  background: z.enum(['auto', 'transparent', 'opaque']).default('auto'),
+  quality: z.enum(['auto', 'low', 'medium', 'high', 'xhigh', 'max']).default('high'),
+  reasoning_effort: z.enum(['low', 'medium', 'high']).default('high').describe('Planning effort, independently of rendering quality'),
+  output_compression: z.number().int().min(0).max(100).optional().describe('JPEG/WebP only'),
+  enable_safety_checker: z.boolean().default(true),
+});
+const gptImage26Size: CustomSizeRule = {
+  min: 16, max: 3840, step: 16,
+  minPixels: 655_360, maxPixels: 8_294_400, maxAspectRatio: 3,
+};
+// fal's pricing API reports $1 per "unit", not $1 per image. The queue result
+// provides no billed unit count, so retain the rate but leave generation cost unknown.
+const gptImage26Pricing: FalPricing = { kind: 'variable_units', usd: 1 };
+function validateGptImage26(req: ResolvedRequest): string[] {
+  const errors: string[] = [];
+  const settings = req.settings as Record<string, unknown>;
+  if (req.prompt.length > 32_000) errors.push('prompt exceeds 32000 characters');
+  const format = req.common.outputFormat ?? 'png';
+  if (settings.background === 'transparent' && format === 'jpeg') errors.push('transparent background requires png or webp output');
+  if (settings.output_compression !== undefined && format !== 'jpeg' && format !== 'webp') errors.push('output_compression requires jpeg or webp output');
+  return errors;
+}
+
 export const FAL_MODELS: readonly FalModelDef[] = [
+  {
+    endpoint: 'fal-ai/gpt-image-2.6-sunburst',
+    name: 'GPT Image 2.6 Sunburst (fal)',
+    description: 'OpenAI GPT Image 2.6 via fal. Raster generation with transparency, quality and planning controls; SVG/GIF are not supported by this adapter.',
+    size: { kind: 'image_size', custom: gptImage26Size, default: 'landscape_4_3' },
+    images: { kind: 'none' },
+    inputRoles: [],
+    maxImages: 10,
+    seed: false,
+    negativePrompt: false,
+    outputFormats: ['png', 'jpeg', 'webp'],
+    settings: gptImage26Settings,
+    pricing: gptImage26Pricing,
+    validateRequest: validateGptImage26,
+  },
+  {
+    endpoint: 'fal-ai/gpt-image-2.6-sunburst/edit',
+    name: 'GPT Image 2.6 Sunburst edit (fal)',
+    description: 'OpenAI GPT Image 2.6 via fal with 1-16 reference/edit source images. Raster output only; masks, markup, SVG and GIF are not supported by this adapter.',
+    size: { kind: 'image_size', custom: gptImage26Size, default: 'auto' },
+    images: { kind: 'multi', field: 'image_urls', max: 16 },
+    inputRoles: ['init', 'reference'],
+    minImages: 1,
+    maxImages: 10,
+    seed: false,
+    negativePrompt: false,
+    outputFormats: ['png', 'jpeg', 'webp'],
+    settings: gptImage26Settings,
+    pricing: gptImage26Pricing,
+    validateRequest: validateGptImage26,
+  },
   {
     endpoint: 'fal-ai/flux-pro/v1.1-ultra',
     name: 'FLUX 1.1 [pro] ultra',
@@ -571,7 +645,7 @@ const defsById = new Map(FAL_MODELS.map((d) => [modelIdFor(d), d]));
 // ---------------------------------------------------------------------------
 
 /** Custom `{width,height}` error for an `image_size` endpoint, or undefined when fine. */
-export function validateCustomSize(size: string, rule: { min: number; max: number; step?: number }): string | undefined {
+export function validateCustomSize(size: string, rule: CustomSizeRule): string | undefined {
   const parsed = parseSize(size);
   if (!parsed) return `size ${size} must look like 1024x1024`;
   const { width, height } = parsed;
@@ -579,6 +653,12 @@ export function validateCustomSize(size: string, rule: { min: number; max: numbe
     return `size ${size}: width and height must be between ${rule.min} and ${rule.max}`;
   }
   if (rule.step && (width % rule.step !== 0 || height % rule.step !== 0)) return `size ${size}: width and height must be multiples of ${rule.step}`;
+  const pixels = width * height;
+  if (rule.minPixels !== undefined && pixels < rule.minPixels) return `size ${size}: requires at least ${rule.minPixels} total pixels`;
+  if (rule.maxPixels !== undefined && pixels > rule.maxPixels) return `size ${size}: allows at most ${rule.maxPixels} total pixels`;
+  if (rule.maxAspectRatio !== undefined && Math.max(width / height, height / width) > rule.maxAspectRatio) {
+    return `size ${size}: aspect ratio must not exceed ${rule.maxAspectRatio}:1`;
+  }
   return undefined;
 }
 
@@ -611,7 +691,7 @@ export function sizeFields(req: ResolvedRequest, def: FalModelDef): { fields: Re
 }
 
 /** About one megapixel at the given ratio, clamped to the endpoint's bounds and step. */
-function customSizeForRatio(ratio: string, rule: { min: number; max: number; step?: number }): { width: number; height: number } | undefined {
+function customSizeForRatio(ratio: string, rule: CustomSizeRule): { width: number; height: number } | undefined {
   const parsed = parseAspectRatio(ratio);
   if (!parsed) return undefined;
   const [w, h] = parsed;
@@ -630,6 +710,7 @@ function customSizeForRatio(ratio: string, rule: { min: number; max: number; ste
     width = round(height * r);
   }
   if (width > rule.max || height > rule.max || width < rule.min || height < rule.min) return undefined;
+  if (validateCustomSize(`${width}x${height}`, rule)) return undefined;
   return { width, height };
 }
 
@@ -651,6 +732,7 @@ function validateRequestFor(def: FalModelDef, req: ResolvedRequest, inputs: Asse
   for (const a of inputs) {
     if (a.kind !== 'image' || !(IMAGE_MIMES as readonly string[]).includes(a.mime)) errors.push(`input ${a.id} is ${a.mime}; fal models accept png, jpeg, webp`);
   }
+  errors.push(...(def.validateRequest?.(req) ?? []));
   return errors;
 }
 
