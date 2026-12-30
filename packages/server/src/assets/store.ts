@@ -5,7 +5,7 @@ import path from 'node:path';
 import sharp from 'sharp';
 import { randomId } from '@imaginator/core';
 import { ServiceError } from '../errors.js';
-import { fetchBytes } from '../providers/http.js';
+import { download } from './download.js';
 
 export type SniffedMime = 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif';
 
@@ -84,16 +84,11 @@ export class AssetStore {
     return p;
   }
 
-  /** Download a URL into data/tmp (retrying: downloads are safe to repeat). */
-  async stageUrl(url: string, opts: { signal?: AbortSignal; mime?: string } = {}): Promise<{ path: string; mime: string | undefined }> {
-    if (url.startsWith('file://')) {
-      const src = new URL(url).pathname;
-      const bytes = await fsp.readFile(src);
-      return { path: await this.stageBytes(bytes, opts.mime), mime: opts.mime };
-    }
-    const { bytes, mime } = await fetchBytes(url, { signal: opts.signal, retry: { attempts: 4, backoffMs: 300 }, timeoutMs: 120_000 });
-    const chosen = opts.mime ?? (mime && mime !== 'application/octet-stream' ? mime : undefined);
-    return { path: await this.stageBytes(bytes, chosen), mime: chosen };
+  /** Download a URL into data/tmp. */
+  async stageUrl(url: string, mimeHint?: string): Promise<{ path: string; mime: string | undefined }> {
+    if (url.startsWith('file://')) return { path: await this.stageBytes(await fsp.readFile(new URL(url)), mimeHint), mime: mimeHint };
+    const { bytes, mime } = await download(url);
+    return { path: await this.stageBytes(bytes, mimeHint ?? mime), mime: mimeHint ?? mime };
   }
 
   // -- analysis + placement --------------------------------------------------

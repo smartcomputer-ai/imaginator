@@ -48,7 +48,6 @@ export function RowHeader({
   const { upload, uploading } = useUploadFiles();
   const [pickerOpen, setPickerOpen] = useState(false);
   const [refOpen, setRefOpen] = useState(false);
-  const [showNegative, setShowNegative] = useState(false);
   const [showNotes, setShowNotes] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [columnsOpen, setColumnsOpen] = useState(false);
@@ -109,7 +108,6 @@ export function RowHeader({
   };
 
   const hasSettings = row.settings && Object.keys(row.settings).length > 0;
-  const negativeVisible = showNegative || !!row.negativePrompt;
   const notesVisible = showNotes || !!row.notes;
 
   return (
@@ -182,9 +180,6 @@ export function RowHeader({
                 <Copy /> Duplicate
               </DropdownMenuItem>
 
-              <DropdownMenuItem onSelect={() => setShowNegative(true)}>
-                <X /> Negative prompt
-              </DropdownMenuItem>
               <DropdownMenuItem onSelect={() => setShowNotes(true)}>
                 <StickyNote /> Notes
               </DropdownMenuItem>
@@ -225,25 +220,6 @@ export function RowHeader({
         saveNote="changes regenerate this row"
         onCommit={(prompt) => update.mutate({ collection: slug, row: row.id, prompt })}
       />
-
-      {negativeVisible && (
-        <div className="flex items-start gap-1">
-          <span className="mt-1 shrink-0 text-[10px] uppercase tracking-wide text-muted-foreground">neg</span>
-          <InlineTextarea
-            value={row.negativePrompt ?? ''}
-            placeholder="Negative prompt…"
-            rows={1}
-            maxRows={2}
-            saveNote="changes regenerate this row"
-            autoFocus={showNegative && !row.negativePrompt}
-            className="text-xs text-muted-foreground"
-            onCommit={(v) => {
-              update.mutate({ collection: slug, row: row.id, negativePrompt: v.trim() ? v : null });
-              if (!v.trim()) setShowNegative(false);
-            }}
-          />
-        </div>
-      )}
 
       {notesVisible && (
         <div className="flex items-start gap-1">

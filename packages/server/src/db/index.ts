@@ -29,18 +29,20 @@ const MIGRATIONS: string[] = [
     settings TEXT,
     count INTEGER NOT NULL DEFAULT 1,
     position INTEGER NOT NULL,
+    prompt TEXT,
+    inputs TEXT,
     PRIMARY KEY (collection, id)
   )`,
   `CREATE TABLE IF NOT EXISTS rows (
     collection TEXT NOT NULL REFERENCES collections(slug) ON DELETE CASCADE ON UPDATE CASCADE,
     id TEXT NOT NULL,
     prompt TEXT NOT NULL,
-    negative_prompt TEXT,
     inputs TEXT NOT NULL,
     settings TEXT,
     paused INTEGER NOT NULL DEFAULT 0,
     position INTEGER NOT NULL,
     notes TEXT,
+    columns TEXT,
     PRIMARY KEY (collection, id)
   )`,
   `CREATE TABLE IF NOT EXISTS generations (
@@ -53,8 +55,7 @@ const MIGRATIONS: string[] = [
     request_hash TEXT NOT NULL,
     request TEXT NOT NULL,
     status TEXT NOT NULL,
-    provider_ref TEXT,
-    pending_outputs TEXT,
+    staged TEXT,
     outputs TEXT NOT NULL,
     error TEXT,
     attempt INTEGER NOT NULL DEFAULT 1,
@@ -63,7 +64,7 @@ const MIGRATIONS: string[] = [
     started_at TEXT,
     finished_at TEXT,
     cost REAL,
-    provider_meta TEXT,
+    details TEXT,
     FOREIGN KEY (collection, row) REFERENCES rows(collection, id) ON DELETE CASCADE ON UPDATE CASCADE,
     FOREIGN KEY (collection, column) REFERENCES columns(collection, id) ON DELETE CASCADE ON UPDATE CASCADE
   )`,
@@ -116,14 +117,6 @@ const MIGRATIONS: string[] = [
   `CREATE INDEX IF NOT EXISTS refs_to_idx ON refs(to_collection, to_row, to_column)`,
 ];
 
-/** Columns added after the first release; applied when missing. */
-const ADDED_COLUMNS: Array<{ table: string; column: string; ddl: string }> = [
-  { table: 'columns', column: 'prompt', ddl: 'prompt TEXT' },
-  { table: 'columns', column: 'negative_prompt', ddl: 'negative_prompt TEXT' },
-  { table: 'columns', column: 'inputs', ddl: 'inputs TEXT' },
-  { table: 'rows', column: 'columns', ddl: 'columns TEXT' },
-];
-
 export interface OpenDb {
   db: Db;
   sqlite: Database.Database;
@@ -138,9 +131,9 @@ export function openDb(file: string): OpenDb {
   sqlite.pragma('busy_timeout = 5000');
   sqlite.pragma('synchronous = NORMAL');
   for (const sql of MIGRATIONS) sqlite.exec(sql);
-  for (const add of ADDED_COLUMNS) {
-    const existing = (sqlite.pragma(`table_info(${add.table})`) as Array<{ name: string }>).map((c) => c.name);
-    if (!existing.includes(add.column)) sqlite.exec(`ALTER TABLE ${add.table} ADD COLUMN ${add.ddl}`);
+  if (!(sqlite.pragma('table_info(generations)') as Array<{ name: string }>).some((column) => column.name === 'staged')) {
+    sqlite.close();
+    throw new Error(`${file} was written by a version that called the providers itself. Convert it first, or use an empty IMAGINATOR_DATA_DIR.`);
   }
   const db = drizzle(sqlite, { schema });
   return { db, sqlite, close: () => sqlite.close() };

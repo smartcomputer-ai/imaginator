@@ -674,16 +674,10 @@ function GenerationDetails({ generation: g }: { generation: Generation }) {
         <pre className="mt-1 max-h-96 overflow-auto rounded border bg-muted/50 p-2 font-mono text-[11px] leading-snug">{JSON.stringify(g.request, null, 2)}</pre>
       </details>
 
-      {g.providerRef && (
+      {g.details !== undefined && (
         <details>
-          <summary className="cursor-pointer select-none text-xs font-medium text-muted-foreground">Provider ref</summary>
-          <pre className="mt-1 max-h-64 overflow-auto rounded border bg-muted/50 p-2 font-mono text-[11px] leading-snug">{JSON.stringify(g.providerRef, null, 2)}</pre>
-        </details>
-      )}
-      {g.providerMeta !== undefined && (
-        <details>
-          <summary className="cursor-pointer select-none text-xs font-medium text-muted-foreground">Provider meta</summary>
-          <pre className="mt-1 max-h-64 overflow-auto rounded border bg-muted/50 p-2 font-mono text-[11px] leading-snug">{JSON.stringify(g.providerMeta, null, 2)}</pre>
+          <summary className="cursor-pointer select-none text-xs font-medium text-muted-foreground">Answer details</summary>
+          <pre className="mt-1 max-h-64 overflow-auto rounded border bg-muted/50 p-2 font-mono text-[11px] leading-snug">{JSON.stringify(g.details, null, 2)}</pre>
         </details>
       )}
     </div>

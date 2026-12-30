@@ -65,7 +65,6 @@ export function toColumn(r: ColumnRow): Column {
     count: r.count,
     position: r.position,
     ...(r.prompt !== null && r.prompt !== undefined ? { prompt: r.prompt } : {}),
-    ...(r.negativePrompt !== null && r.negativePrompt !== undefined ? { negativePrompt: r.negativePrompt } : {}),
     ...(r.inputs ? { inputs: r.inputs } : {}),
   };
 }
@@ -74,7 +73,6 @@ export function toRow(r: RowRow): Row {
   return {
     id: r.id,
     prompt: r.prompt,
-    ...(r.negativePrompt !== null ? { negativePrompt: r.negativePrompt } : {}),
     inputs: r.inputs,
     ...(r.settings ? { settings: r.settings } : {}),
     ...(r.columns ? { columns: r.columns } : {}),
@@ -94,8 +92,6 @@ export function toGeneration(g: GenerationRow): Generation {
     requestHash: g.requestHash,
     request: g.request,
     status: g.status,
-    ...(g.providerRef ? { providerRef: g.providerRef } : {}),
-    ...(g.pendingOutputs ? { pendingOutputs: g.pendingOutputs } : {}),
     outputs: g.outputs,
     ...(g.error ? { error: g.error } : {}),
     attempt: g.attempt,
@@ -106,7 +102,7 @@ export function toGeneration(g: GenerationRow): Generation {
       ...(g.finishedAt ? { finishedAt: g.finishedAt } : {}),
     },
     ...(g.cost !== null ? { cost: g.cost } : {}),
-    ...(g.providerMeta !== null && g.providerMeta !== undefined ? { providerMeta: g.providerMeta } : {}),
+    ...(g.details !== null && g.details !== undefined ? { details: g.details } : {}),
   };
 }
 
@@ -251,8 +247,7 @@ export function insertGeneration(tx: Tx, emit: Emit, input: InsertGenerationInpu
     requestHash: input.requestHash,
     request: input.request,
     status: unsupported ? 'unsupported' : 'queued',
-    providerRef: null,
-    pendingOutputs: null,
+    staged: null,
     outputs: [],
     error: unsupported ? { message: input.unsupported.join('; '), code: 'unsupported', retryable: false } : null,
     attempt: 1,
@@ -261,7 +256,7 @@ export function insertGeneration(tx: Tx, emit: Emit, input: InsertGenerationInpu
     startedAt: null,
     finishedAt: unsupported ? now : null,
     cost: null,
-    providerMeta: null,
+    details: null,
   };
   tx.insert(generations).values(row).run();
   emit({ type: 'generation.updated', id, collection: input.collection, row: input.row, column: input.column, status: row.status });

@@ -94,7 +94,7 @@ Typical loop:
 4. get_collection for the grid as data, then view_images (cell addresses, asset ids or generation refs) to actually look at results; get_cell for one cell with its version history.
 5. Iterate: update_row changes a prompt (only that row regenerates), regenerate_cell asks for another sample, retry_cell re-runs a failed or unsupported cell.
 
-References (live inputs): an input may be a frozen asset ({ asset, role }) or a reference to another cell's current output. On a row, { row: "r3", role } means "r3 in the same column" (a follow-up edit, one chain per model); { row: "r1", column: "flux" } pins one base for every column; { collection, row, column } reads another collection. The string form { ref: "r3" | "r3/flux" | "coll/r3/flux", role } is accepted too. A column recipe (update_column: prompt template with {prompt}, negativePrompt template, inputs such as [{ column: "flux", role: "init" }] meaning "same row, flux's output") turns a column into a pipeline stage applied to every row. Blocked cells wait for their sources; a pin (pin_cell) holds a cell's selected output while you sample more; a sparse row (update_row columns) runs only in some columns.
+References (live inputs): an input may be a frozen asset ({ asset, role }) or a reference to another cell's current output. On a row, { row: "r3", role } means "r3 in the same column" (a follow-up edit, one chain per model); { row: "r1", column: "flux" } pins one base for every column; { collection, row, column } reads another collection. The string form { ref: "r3" | "r3/flux" | "coll/r3/flux", role } is accepted too. A column recipe (update_column: prompt template with {prompt}, inputs such as [{ column: "flux", role: "init" }] meaning "same row, flux's output") turns a column into a pipeline stage applied to every row. Blocked cells wait for their sources; a pin (pin_cell) holds a cell's selected output while you sample more; a sparse row (update_row columns) runs only in some columns.
 
 Progress: wait_for_collection returns progress.state running | blocked | settled plus attention lists. Loop while running; on blocked, fix or report the listed sources; on settled, read attention.failed/unsupported/needsAttention (allSucceeded = settled with none).
 
@@ -411,7 +411,7 @@ export function createMcpServer(deps: McpDeps, options: McpServerOptions): McpSe
     {
       title: 'Update column',
       description:
-        'Change a column: rename (id), model, model settings (replaced wholesale; null clears), count, or its recipe. Recipe: prompt template ("{prompt}" = row prompt; a literal instruction ignores it), negativePrompt template ("" drops the row negative prompt), inputs (null = inherit the row inputs; a list replaces them, e.g. [{ column: "flux", role: "init" }] = same row, flux output: a pipeline stage). Cells whose request changes regenerate.',
+        'Change a column: rename (id), model, model settings (replaced wholesale; null clears), count, or its recipe. Recipe: prompt template ("{prompt}" = row prompt; a literal instruction ignores it), inputs (null = inherit the row inputs; a list replaces them, e.g. [{ column: "flux", role: "init" }] = same row, flux output: a pipeline stage). Cells whose request changes regenerate.',
       input: z.object({
         collection: collectionArg,
         column: columnIdSchema,
@@ -420,7 +420,6 @@ export function createMcpServer(deps: McpDeps, options: McpServerOptions): McpSe
         settings: modelSettingsSchema.nullable().optional(),
         count: z.number().int().min(1).optional(),
         prompt: z.string().nullable().optional(),
-        negativePrompt: z.string().nullable().optional(),
         inputs: commandDefs['columns.update'].input.shape.inputs,
       }),
       output: commandDefs['columns.update'].output,
@@ -448,7 +447,7 @@ export function createMcpServer(deps: McpDeps, options: McpServerOptions): McpSe
     {
       title: 'Add rows',
       description:
-        'Add one or more rows: prompt, optional negativePrompt, inputs, common settings (aspectRatio, size, seed, outputFormat), notes. Each row gets a cell per column. An input is either a fixed asset ({ asset, role }) or a row reference ({ row: "r3", role }) meaning "the current output of row r3 in the same column": that is how a follow-up edit chains on a previous row, per model. A cell whose referenced row has no output yet is blocked until it does; when the upstream cell gets a new current version the follow-up regenerates. Roles: reference, init, mask.',
+        'Add one or more rows: prompt, inputs, common settings (aspectRatio, size, seed, outputFormat), notes. Each row gets a cell per column. An input is either a fixed asset ({ asset, role }) or a row reference ({ row: "r3", role }) meaning "the current output of row r3 in the same column": that is how a follow-up edit chains on a previous row, per model. A cell whose referenced row has no output yet is blocked until it does; when the upstream cell gets a new current version the follow-up regenerates. Roles: reference, init, mask.',
       input: z.object({ collection: collectionArg, rows: z.array(rowInputSchema).min(1) }),
       output: commandDefs['rows.add'].output,
       annotations: WRITE,
@@ -461,12 +460,11 @@ export function createMcpServer(deps: McpDeps, options: McpServerOptions): McpSe
     {
       title: 'Update row',
       description:
-        'Change a row. Only that row regenerates (plus cells that reference it), and only in columns where the resolved request changed. Nullable fields set to null are cleared; inputs and settings are replaced wholesale. columns = sparse row (run only in these columns; null = all). paused=true stops the row from submitting new work; its existing outputs stay usable.',
+        'Change a row. Only that row regenerates (plus cells that reference it), and only in columns where the resolved request changed. Nullable fields set to null are cleared; inputs and settings are replaced wholesale. columns = sparse row (run only in these columns; null = all). paused=true stops the row from starting new work; its existing outputs stay usable.',
       input: z.object({
         collection: collectionArg,
         row: rowIdSchema,
         prompt: z.string().optional(),
-        negativePrompt: z.string().nullable().optional(),
         inputs: rowInputSchema.shape.inputs,
         settings: commonSettingsSchema.nullable().optional(),
         columns: z.array(columnIdSchema).nullable().optional(),

@@ -1,15 +1,14 @@
 import { useEffect, useMemo, useState } from 'react';
-import { slugify, type JsonObject, type ModelInfo } from '@imaginator/core';
+import { slugify, type JsonObject } from '@imaginator/core';
 import { useCommand, useModels } from '@/api/queries';
 import { SettingsForm } from '@/components/SettingsForm';
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Spinner } from '@/components/ui/spinner';
-import { cn } from '@/lib/utils';
-import { DEFAULT_NEGATIVE, RecipeEditor, Tabs, isDefaultRecipe, recipeDraftOf, recipeLacksInputs, recipePatch, type RecipeDraft } from './RecipeEditor';
+import { ModelPicker } from './ModelPicker';
+import { RecipeEditor, Tabs, isDefaultRecipe, recipeDraftOf, recipePatch, type RecipeDraft } from './RecipeEditor';
 
 export function AddColumnDialog({ slug, open, onOpenChange, existingIds }: { slug: string; open: boolean; onOpenChange: (o: boolean) => void; existingIds: string[] }) {
   const models = useModels();
@@ -32,18 +31,8 @@ export function AddColumnDialog({ slug, open, onOpenChange, existingIds }: { slu
     }
   }, [open]);
 
-  const grouped = useMemo(() => {
-    const map = new Map<string, ModelInfo[]>();
-    for (const m of models.data?.models ?? []) {
-      const list = map.get(m.provider) ?? [];
-      list.push(m);
-      map.set(m.provider, list);
-    }
-    return [...map.entries()].sort(([a], [b]) => a.localeCompare(b));
-  }, [models.data]);
-
   const model = models.data?.models.find((m) => m.id === modelId);
-  const shortName = modelId ? slugify(modelId.slice(modelId.indexOf('/') + 1)) || 'column' : '';
+  const shortName = modelId ? slugify(modelId.slice(modelId.lastIndexOf('/') + 1)) || 'column' : '';
   const suggestedId = useMemo(() => {
     if (!shortName) return '';
     let candidate = shortName;
@@ -76,53 +65,13 @@ export function AddColumnDialog({ slug, open, onOpenChange, existingIds }: { slu
           }}
         >
         <div className="grid grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)] gap-4">
-          <div className="max-h-[60vh] overflow-auto rounded-md border">
-            {models.isLoading && (
-              <div className="flex justify-center p-6">
-                <Spinner />
-              </div>
-            )}
-            {models.error && <p className="p-3 text-xs text-destructive">{models.error.message}</p>}
-            {grouped.map(([provider, list]) => (
-              <div key={provider}>
-                <div className="sticky top-0 border-b bg-muted px-2 py-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{provider}</div>
-                {list.map((m) => (
-                  <button
-                    key={m.id}
-                    type="button"
-                    className={cn(
-                      'flex w-full flex-col gap-0.5 border-b px-2 py-1.5 text-left hover:bg-accent/60 cursor-pointer',
-                      modelId === m.id && 'bg-accent',
-                    )}
-                    onClick={() => {
-                      setModelId(m.id);
-                      setSettings({});
-                      // A model without negative prompts would turn every cell unsupported if it inherited the row's;
-                      // default to dropping it, unless the user typed a template of their own.
-                      setRecipe((r) => {
-                        const untouched = r.negativePrompt === DEFAULT_NEGATIVE || r.negativePrompt === '';
-                        return untouched ? { ...r, negativePrompt: m.capabilities.negativePrompt ? DEFAULT_NEGATIVE : '' } : r;
-                      });
-                    }}
-                  >
-                    <div className="flex items-center gap-2">
-                      <span className="font-medium">{m.name}</span>
-                      <span className="font-mono text-[11px] text-muted-foreground">{m.id}</span>
-                      {m.kind === 'video' && <Badge variant="violet">video</Badge>}
-                    </div>
-                    {m.description && <div className="text-xs text-muted-foreground">{m.description}</div>}
-                    {m.pricing && <div className="text-[11px] tabular-nums text-muted-foreground">{m.pricing}</div>}
-                    <div className="flex flex-wrap gap-1">
-                      <Badge variant="outline">{m.capabilities.inputRoles.length ? `inputs: ${m.capabilities.inputRoles.join(', ')} (≤${m.capabilities.maxInputImages})` : 'text only'}</Badge>
-                      {m.capabilities.negativePrompt && <Badge variant="outline">neg prompt</Badge>}
-                      {m.capabilities.count > 1 && <Badge variant="outline">count ≤{m.capabilities.count}</Badge>}
-                      <Badge variant="outline">{m.capabilities.commonKeys.join(', ') || 'no common keys'}</Badge>
-                    </div>
-                  </button>
-                ))}
-              </div>
-            ))}
-          </div>
+          <ModelPicker
+            value={modelId}
+            onChange={(m) => {
+              setModelId(m.id);
+              setSettings({});
+            }}
+          />
           <div className="grid max-h-[60vh] content-start gap-3 overflow-auto pr-1">
             {!model ? (
               <p className="text-sm text-muted-foreground">Select a model on the left.</p>
@@ -133,7 +82,7 @@ export function AddColumnDialog({ slug, open, onOpenChange, existingIds }: { slu
                   onChange={setTab}
                   tabs={[
                     { id: 'model', label: 'Model', hint: 'Id, count, model settings' },
-                    { id: 'recipe', label: isDefaultRecipe(recipe, model) ? 'Recipe' : 'Recipe •', hint: 'Prompt template and inputs: pipeline stages' },
+                    { id: 'recipe', label: isDefaultRecipe(recipe) ? 'Recipe' : 'Recipe •', hint: 'Prompt template and inputs: pipeline stages' },
                   ]}
                 />
                 {tab === 'recipe' ? (
@@ -159,7 +108,7 @@ export function AddColumnDialog({ slug, open, onOpenChange, existingIds }: { slu
                 <div className="grid gap-1">
                   <Label>Model settings</Label>
                   <div className="max-h-[38vh] overflow-auto pr-1">
-                    <SettingsForm schema={model.settingsSchema} defaults={model.settingsDefaults} value={settings} onChange={setSettings} />
+                    <SettingsForm schema={model.settingsSchema} value={settings} onChange={setSettings} />
                   </div>
                 </div>
                 </>
@@ -172,7 +121,7 @@ export function AddColumnDialog({ slug, open, onOpenChange, existingIds }: { slu
           <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>
             Cancel
           </Button>
-          <Button type="submit" disabled={!model || add.isPending || recipeLacksInputs(recipe, model)} title={recipeLacksInputs(recipe, model) ? 'The recipe replaces the inputs with an empty list, but this model needs an image' : undefined}>
+          <Button type="submit" disabled={!model || add.isPending}>
             {add.isPending && <Spinner className="text-current" />}
             Add column
           </Button>

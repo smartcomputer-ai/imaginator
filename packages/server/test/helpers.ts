@@ -6,7 +6,7 @@ import { commandDefs, type CollectionView, type CommandInput, type CommandName, 
 import { createApp, type App, type AppDeps } from '../src/app.js';
 import type { ConfigOverrides } from '../src/config.js';
 import { generations } from '../src/db/schema.js';
-import { mockControl } from '../src/providers/mock.js';
+import { mockControl } from '../src/backend/mock.js';
 
 export { mockControl };
 
@@ -15,14 +15,14 @@ export function tempDir(): string {
 }
 
 export const TEST_CONFIG: ConfigOverrides = {
-  mock: true,
   log: () => {},
   reconcileDebounceMs: 25,
   retryBackoffMs: 5,
-  globalConcurrency: 8,
+  concurrency: 8,
+  unreachableWaitMs: 30,
 };
 
-/** Boot an app on a data dir (fresh temp dir by default) with the deterministic mock provider. */
+/** Boot an app on a data dir (fresh temp dir by default) with the deterministic mock. */
 export async function bootApp(opts: { dataDir?: string; config?: ConfigOverrides; deps?: AppDeps; resetMock?: boolean } = {}): Promise<App> {
   if (opts.resetMock !== false) mockControl.reset();
   mockControl.deterministic = true;
@@ -82,7 +82,7 @@ export function genRows(app: App, slug: string, row?: string, column?: string) {
 }
 
 export function generateCalls(prompt?: string) {
-  return mockControl.calls.filter((c) => c.type === 'generate' && (prompt === undefined || c.prompt === prompt));
+  return mockControl.calls.filter((c) => prompt === undefined || c.prompt === prompt);
 }
 
 export function cleanup(dir: string): void {

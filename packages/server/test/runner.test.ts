@@ -18,14 +18,14 @@ describe('runner', () => {
     });
     await mockControl.waitForHeld(3);
     let view = app.services.collections.get('c');
-    expect(Object.values(statusMap(view)).every((s) => s === 'submitting')).toBe(true);
+    expect(Object.values(statusMap(view)).every((s) => s === 'running')).toBe(true);
     expect(view.inFlight).toBe(3);
 
     mockControl.release('third');
     await until(() => cell(app.services.collections.get('c'), 'r3', 'fast').status === 'succeeded');
     view = app.services.collections.get('c');
-    expect(cell(view, 'r1', 'fast').status).toBe('submitting');
-    expect(cell(view, 'r2', 'fast').status).toBe('submitting');
+    expect(cell(view, 'r1', 'fast').status).toBe('running');
+    expect(cell(view, 'r2', 'fast').status).toBe('running');
 
     mockControl.release('first');
     await until(() => cell(app.services.collections.get('c'), 'r1', 'fast').status === 'succeeded');
@@ -39,8 +39,8 @@ describe('runner', () => {
     }
   });
 
-  it('respects global and per-provider concurrency', async () => {
-    app = await bootApp({ config: { globalConcurrency: 2 } });
+  it('respects the concurrency limit', async () => {
+    app = await bootApp({ config: { concurrency: 2 } });
     mockControl.hold('complete');
     await run(app, 'collections.create', {
       slug: 'c',
@@ -66,7 +66,7 @@ describe('runner', () => {
   });
 
   it('edits during active runs: superseded queued → cancelled at once', async () => {
-    app = await bootApp({ config: { globalConcurrency: 1 } });
+    app = await bootApp({ config: { concurrency: 1 } });
     mockControl.hold('complete');
     await run(app, 'collections.create', { slug: 'c', columns: [{ model: 'mock/fast' }], rows: [{ prompt: 'running' }, { prompt: 'waiting' }] });
     await mockControl.waitForHeld(1, 'running');
@@ -88,52 +88,31 @@ describe('runner', () => {
     expect(cell(view, 'r2', 'fast').versions).toBe(1);
   });
 
-  it('edits during active runs: confirmed cancel marks the superseded generation cancelled', async () => {
+  it('an edit during a call lets it finish: the image is paid for and stays in the history', async () => {
     app = await bootApp();
-    mockControl.hold('running');
-    await run(app, 'collections.create', { slug: 'c', columns: [{ model: 'mock/slow' }], rows: [{ prompt: 'slow one' }] });
-    await mockControl.waitForHeld(1, 'slow one');
-    const first = genRows(app, 'c')[0]!;
-    expect(first.status).toBe('running');
-    expect(first.providerRef).toBeTruthy();
-
-    await run(app, 'rows.update', { collection: 'c', row: 'r1', prompt: 'slow two' });
-    await until(() => genRows(app, 'c').find((g) => g.id === first.id)?.status === 'cancelled');
-    expect(mockControl.calls.filter((c) => c.type === 'cancel')).toHaveLength(1);
-    // The held call was aborted locally after confirmation.
-    await until(() => mockControl.heldCalls().every((h) => h.prompt !== 'slow one'));
-    await mockControl.waitForHeld(1, 'slow two');
-    mockControl.release();
-    const view = await settle(app, 'c');
-    expect(cell(view, 'r1', 'slow').status).toBe('succeeded');
-    expect(cell(view, 'r1', 'slow').versions).toBe(1);
-  });
-
-  it('edits during active runs: pending cancel keeps monitoring and the result becomes history', async () => {
-    app = await bootApp();
-    mockControl.cancelOutcome = 'pending';
-    mockControl.hold('running');
-    await run(app, 'collections.create', { slug: 'c', columns: [{ model: 'mock/slow' }], rows: [{ prompt: 'keep me' }] });
+    mockControl.hold('complete');
+    await run(app, 'collections.create', { slug: 'c', columns: [{ model: 'mock/fast' }], rows: [{ prompt: 'keep me' }] });
     await mockControl.waitForHeld(1, 'keep me');
     const first = genRows(app, 'c')[0]!;
 
     await run(app, 'rows.update', { collection: 'c', row: 'r1', prompt: 'replacement' });
-    await until(() => mockControl.calls.some((c) => c.type === 'cancel'));
     await mockControl.waitForHeld(1, 'replacement');
-    // Old one still running: completion wins.
     expect(genRows(app, 'c').find((g) => g.id === first.id)?.status).toBe('running');
     mockControl.release('keep me');
     await until(() => genRows(app, 'c').find((g) => g.id === first.id)?.status === 'succeeded');
     let view = app.services.collections.get('c');
-    expect(cell(view, 'r1', 'slow').status).toBe('running');
-    expect(cell(view, 'r1', 'slow').versions).toBe(2);
+    expect(cell(view, 'r1', 'fast')).toMatchObject({ status: 'running', versions: 2 });
     mockControl.release('replacement');
     view = await settle(app, 'c');
-    expect(cell(view, 'r1', 'slow').status).toBe('succeeded');
-    expect(cell(view, 'r1', 'slow').generation).not.toBe(first.id);
-    const history = await run(app, 'cells.get', { cell: 'c/r1/slow' });
+    expect(cell(view, 'r1', 'fast').generation).not.toBe(first.id);
+    const history = await run(app, 'cells.get', { cell: 'c/r1/fast' });
     expect(history.versions.map((v) => v.status)).toEqual(['succeeded', 'succeeded']);
-    expect(history.versions[1]!.outputs).toHaveLength(1);
+
+    // Going back to the first prompt finds its image.
+    await run(app, 'rows.update', { collection: 'c', row: 'r1', prompt: 'keep me' });
+    view = await settle(app, 'c');
+    expect(cell(view, 'r1', 'fast').generation).toBe(first.id);
+    expect(generateCalls()).toHaveLength(2);
   });
 
   it('partial row failure: other columns in the row still succeed; retry gives a fresh generation', async () => {
@@ -190,52 +169,39 @@ describe('runner', () => {
     expect(generateCalls('ambig')).toHaveLength(2);
   });
 
-  it('provider-declared unsupported errors mark the cell unsupported', async () => {
+  it('work waits while the backend cannot be reached, and no attempt is used up', async () => {
     app = await bootApp();
-    mockControl.failNext({ kind: 'unsupported', message: 'nope' });
-    await run(app, 'collections.create', { slug: 'c', columns: [{ model: 'mock/fast' }], rows: [{ prompt: 'u' }] });
+    mockControl.failNext({ kind: 'unreachable', message: 'connection refused', times: 4 });
+    await run(app, 'collections.create', { slug: 'c', columns: [{ model: 'mock/fast' }], rows: [{ prompt: 'a' }, { prompt: 'b' }] });
+    await until(() => generateCalls().length >= 2);
     const view = await settle(app, 'c');
-    expect(cell(view, 'r1', 'fast').status).toBe('unsupported');
-    expect(cell(view, 'r1', 'fast').error).toMatchObject({ message: 'nope', retryable: false });
+    expect(Object.values(statusMap(view))).toEqual(['succeeded', 'succeeded']);
+    expect(genRows(app, 'c').map((g) => g.attempt)).toEqual([1, 1]);
+    expect(generateCalls()).toHaveLength(6);
   });
 
-  it('cells.cancel: queued at once, submitted only when confirmed', async () => {
-    app = await bootApp({ config: { globalConcurrency: 1 } });
-    const unhold = mockControl.hold('running');
-    await run(app, 'collections.create', { slug: 'c', columns: [{ model: 'mock/slow' }], rows: [{ prompt: 'held' }, { prompt: 'queued' }] });
+  it('cells.cancel drops queued and running work and holds the cell', async () => {
+    app = await bootApp({ config: { concurrency: 1 } });
+    const unhold = mockControl.hold('complete');
+    await run(app, 'collections.create', { slug: 'c', columns: [{ model: 'mock/fast' }], rows: [{ prompt: 'held' }, { prompt: 'queued' }] });
     await mockControl.waitForHeld(1, 'held');
-    const q = await run(app, 'cells.cancel', { cell: 'c/r2/slow' });
-    expect(q.generation?.status).toBe('cancelled');
-    const r = await run(app, 'cells.cancel', { cell: 'c/r1/slow' });
-    expect(r.generation?.status).toBe('cancelled');
+    expect((await run(app, 'cells.cancel', { cell: 'c/r2/fast' })).generation?.status).toBe('cancelled');
+    expect((await run(app, 'cells.cancel', { cell: 'c/r1/fast' })).generation?.status).toBe('cancelled');
     await until(() => app.runner.inFlightIds().length === 0);
-    expect(mockControl.calls.filter((c) => c.type === 'cancel')).toHaveLength(1);
-    const none = await run(app, 'cells.cancel', { cell: 'c/r1/slow' });
-    expect(none.generation).toBeUndefined();
+    expect((await run(app, 'cells.cancel', { cell: 'c/r1/fast' })).generation).toBeUndefined();
 
     // An explicit cancel holds the cell: a pass (or an unrelated edit) does not recreate the work.
     await run(app, 'rows.update', { collection: 'c', row: 'r2', notes: 'poke' });
     const held = await settle(app, 'c');
-    expect(cell(held, 'r1', 'slow')).toMatchObject({ status: 'missing', hold: true });
-    expect(cell(held, 'r2', 'slow')).toMatchObject({ status: 'missing', hold: true });
+    expect(cell(held, 'r1', 'fast')).toMatchObject({ status: 'missing', hold: true });
+    expect(cell(held, 'r2', 'fast')).toMatchObject({ status: 'missing', hold: true });
     expect(genRows(app, 'c')).toHaveLength(2);
 
-    // Retry releases the hold. With a pending cancel outcome the generation stays running.
-    mockControl.cancelOutcome = 'pending';
-    await run(app, 'cells.retry', { cell: 'c/r2/slow' });
-    await mockControl.waitForHeld(1, 'queued');
-    const pendingCancel = await run(app, 'cells.cancel', { cell: 'c/r2/slow' });
-    expect(pendingCancel.generation?.status).toBe('running');
-
     unhold();
-    mockControl.release();
-    const view = await settle(app, 'c');
-    expect(cell(view, 'r2', 'slow').status).toBe('succeeded');
-    expect(cell(view, 'r1', 'slow')).toMatchObject({ status: 'missing', hold: true });
-    await run(app, 'cells.retry', { cell: 'c/r1/slow' });
+    await run(app, 'cells.retry', { cell: 'c/r1/fast' });
     const done = await settle(app, 'c');
-    expect(cell(done, 'r1', 'slow').status).toBe('succeeded');
-    expect(genRows(app, 'c').map((g) => g.status).sort()).toEqual(['cancelled', 'cancelled', 'succeeded', 'succeeded']);
+    expect(cell(done, 'r1', 'fast').status).toBe('succeeded');
+    expect(genRows(app, 'c').map((g) => g.status).sort()).toEqual(['cancelled', 'cancelled', 'succeeded']);
   });
 
   it('multiple outputs per cell and the count cap', async () => {

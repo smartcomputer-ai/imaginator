@@ -8,7 +8,7 @@ import { Switch } from '@/components/ui/switch';
  * A minimal JSON-Schema-driven form for model settings. Handles string,
  * number, integer, boolean and enum properties (also when wrapped in
  * anyOf/oneOf with null, as zod's toJSONSchema emits for optional/nullable).
- * Unset keys are omitted so registry defaults apply.
+ * Unset keys are omitted, so the model's own defaults apply.
  */
 
 type Schema = {
@@ -79,12 +79,10 @@ export function schemaFields(schema: unknown): Field[] {
 
 export function SettingsForm({
   schema,
-  defaults,
   value,
   onChange,
 }: {
   schema: unknown;
-  defaults?: JsonObject;
   value: JsonObject;
   onChange: (next: JsonObject) => void;
 }) {
@@ -102,8 +100,6 @@ export function SettingsForm({
     <div className="grid gap-2.5">
       {fields.map((f) => {
         const current = value[f.key];
-        const def = defaults?.[f.key];
-        const placeholder = def === undefined ? '' : String(def);
         return (
           <div key={f.key} className="grid gap-1">
             <div className="flex items-baseline justify-between gap-2">
@@ -117,7 +113,7 @@ export function SettingsForm({
                 </button>
               )}
             </div>
-            <FieldInput field={f} value={current} placeholder={placeholder} onChange={(v) => set(f.key, v)} />
+            <FieldInput field={f} value={current} onChange={(v) => set(f.key, v)} />
             {f.description && <p className="text-[11px] text-muted-foreground">{f.description}</p>}
           </div>
         );
@@ -131,12 +127,10 @@ const UNSET = '__unset__';
 function FieldInput({
   field,
   value,
-  placeholder,
   onChange,
 }: {
   field: Field;
   value: JsonValue | undefined;
-  placeholder: string;
   onChange: (v: JsonValue | undefined) => void;
 }) {
   const id = `setting-${field.key}`;
@@ -145,7 +139,7 @@ function FieldInput({
       return (
         <div className="flex items-center gap-2">
           <Switch id={id} checked={value === true} onCheckedChange={(c) => onChange(c)} />
-          <span className="text-xs text-muted-foreground">{value === undefined ? `default${placeholder ? ` (${placeholder})` : ''}` : String(value)}</span>
+          <span className="text-xs text-muted-foreground">{value === undefined ? 'default' : String(value)}</span>
         </div>
       );
     case 'enum':
@@ -156,7 +150,7 @@ function FieldInput({
           </SelectTrigger>
           <SelectContent>
             <SelectItem value={UNSET}>
-              <span className="text-muted-foreground">default{placeholder ? ` (${placeholder})` : ''}</span>
+              <span className="text-muted-foreground">default</span>
             </SelectItem>
             {(field.options ?? []).map((o) => (
               <SelectItem key={String(o)} value={String(o)}>
@@ -177,7 +171,6 @@ function FieldInput({
           max={field.max}
           step={field.step ?? 'any'}
           value={value === undefined ? '' : String(value)}
-          placeholder={placeholder}
           onChange={(e) => {
             const raw = e.target.value;
             if (raw === '') return onChange(undefined);
@@ -188,14 +181,14 @@ function FieldInput({
         />
       );
     case 'string':
-      return <Input id={id} value={value === undefined ? '' : String(value)} placeholder={placeholder} onChange={(e) => onChange(e.target.value)} />;
+      return <Input id={id} value={value === undefined ? '' : String(value)} onChange={(e) => onChange(e.target.value)} />;
     default:
       return (
         <Input
           id={id}
           className="font-mono"
           value={value === undefined ? '' : JSON.stringify(value)}
-          placeholder={placeholder || 'JSON'}
+          placeholder="JSON"
           onChange={(e) => {
             const raw = e.target.value;
             if (raw === '') return onChange(undefined);

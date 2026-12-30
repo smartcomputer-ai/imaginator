@@ -4,7 +4,7 @@ import { stableStringify, type JsonObject } from './json.js';
 import { sha256Hex } from './sha256.js';
 import { COMMON_KEYS, canonicalRatio, commonSettingsSchema, type CommonKey, type CommonSettings } from './settings.js';
 import type { ModelRegistry } from './registry.js';
-import type { ModelSpec } from './provider.js';
+import type { ModelSpec } from './model.js';
 import { cellKeyOf, formatCellLabel, type AssetId, type CellAddress, type ColumnId, type RowId } from './ids.js';
 
 // ---------------------------------------------------------------------------
@@ -12,18 +12,10 @@ import { cellKeyOf, formatCellLabel, type AssetId, type CellAddress, type Column
 // ---------------------------------------------------------------------------
 
 export const DEFAULT_PROMPT_TEMPLATE = '{prompt}';
-export const DEFAULT_NEGATIVE_TEMPLATE = '{negativePrompt}';
 
-/** Render a column template against a row. Only `{prompt}` and `{negativePrompt}` are substituted. */
-export function renderTemplate(template: string, row: { prompt: string; negativePrompt?: string }): string {
-  return template.replaceAll('{prompt}', row.prompt).replaceAll('{negativePrompt}', row.negativePrompt ?? '');
-}
-
-/** The prompt and negative prompt a cell asks for, after the column recipe. */
-export function renderPrompts(row: Row, column: Column): { prompt: string; negativePrompt: string | undefined } {
-  const prompt = renderTemplate(column.prompt ?? DEFAULT_PROMPT_TEMPLATE, row);
-  const negative = renderTemplate(column.negativePrompt ?? DEFAULT_NEGATIVE_TEMPLATE, row);
-  return { prompt, negativePrompt: negative === '' ? undefined : negative };
+/** The prompt a cell asks for: the column's template with the row's prompt in place of `{prompt}`. */
+export function renderPrompt(row: { prompt: string }, column: { prompt?: string }): string {
+  return (column.prompt ?? DEFAULT_PROMPT_TEMPLATE).replaceAll('{prompt}', row.prompt);
 }
 
 // ---------------------------------------------------------------------------
@@ -52,7 +44,7 @@ export interface ResolveContext {
 }
 
 export interface ResolveResult {
-  /** Identity of what was asked. Stable across registry and server upgrades. */
+  /** Identity of what was asked. It never depends on what is known about the model. */
   hash: string;
   /** Snapshot to persist on the generation. Present even when unsupported. */
   request: ResolvedRequest;
@@ -66,6 +58,8 @@ export interface ResolveResult {
    * instead, since no source could make it run.
    */
   blocked?: string;
+  /** The model is not in the registry right now. The cell waits; what it already has stays valid. */
+  unavailable?: string;
   /** With `blocked`: whether the source is expected to produce output on its own. */
   pending?: boolean;
   /** The row does not run in this column (sparse row). */
@@ -148,16 +142,14 @@ export function resolveInputs(
 // Settings
 // ---------------------------------------------------------------------------
 
-/**
- * Merge collection defaults with row settings, then drop keys the model does
- * not honor. Returns the kept settings and the list of dropped keys.
- */
-export function mergeCommonSettings(
-  defaults: CommonSettingsLike,
-  rowSettings: CommonSettingsLike | undefined,
-  spec: ModelSpec | undefined,
-): { common: CommonSettings; dropped: CommonKey[] } {
+/** Collection defaults with the row's own settings on top. */
+export function mergeCommonSettings(defaults: CommonSettingsLike, rowSettings: CommonSettingsLike | undefined): CommonSettings {
   const merged: Record<string, unknown> = { ...defaults, ...(rowSettings ?? {}) };
+  return Object.fromEntries(COMMON_KEYS.filter((k) => merged[k] !== undefined).map((k) => [k, merged[k]])) as CommonSettings;
+}
+
+/** Split common settings into those the model honors and the keys it ignores. */
+export function honoredSettings(merged: CommonSettings, spec: ModelSpec | undefined): { common: CommonSettings; dropped: CommonKey[] } {
   const common: Record<string, unknown> = {};
   const dropped: CommonKey[] = [];
   for (const key of COMMON_KEYS) {
@@ -177,24 +169,23 @@ export function mergeCommonSettings(
 // ---------------------------------------------------------------------------
 
 /**
- * `content()` from DESIGN §4.1: what the cell asks for, with unhonored common
- * keys removed. Templates and references are hashed by what they resolve to.
+ * `content()` from DESIGN §4.1: what the cell asks for. Templates and
+ * references are hashed by what they resolve to. Common settings are hashed as
+ * written, also those the model ignores: the model list comes from outside, and
+ * a change in it must never order and pay for images again.
  */
-export function cellContent(collection: GridLike, row: Row, column: Column, spec: ModelSpec | undefined, upstream?: UpstreamLookup): JsonObject {
-  return contentWithInputs(collection, row, column, spec, resolveInputs(collection.slug, row, column, upstream).content);
+export function cellContent(collection: GridLike, row: Row, column: Column, upstream?: UpstreamLookup): JsonObject {
+  return contentWithInputs(collection, row, column, resolveInputs(collection.slug, row, column, upstream).content);
 }
 
-function contentWithInputs(collection: GridLike, row: Row, column: Column, spec: ModelSpec | undefined, inputs: JsonObject[]): JsonObject {
-  const { common } = mergeCommonSettings(collection.defaults, row.settings, spec);
-  const prompts = renderPrompts(row, column);
+function contentWithInputs(collection: GridLike, row: Row, column: Column, inputs: JsonObject[]): JsonObject {
   return {
     model: column.model,
     columnSettings: (column.settings ?? {}) as JsonObject,
     count: column.count,
-    prompt: prompts.prompt,
-    negativePrompt: prompts.negativePrompt ?? null,
+    prompt: renderPrompt(row, column),
     inputs,
-    common: common as JsonObject,
+    common: mergeCommonSettings(collection.defaults, row.settings) as JsonObject,
   };
 }
 
@@ -202,8 +193,8 @@ export function hashContent(content: JsonObject): string {
   return sha256Hex(stableStringify(content));
 }
 
-export function cellHash(collection: GridLike, row: Row, column: Column, spec: ModelSpec | undefined, upstream?: UpstreamLookup): string {
-  return hashContent(cellContent(collection, row, column, spec, upstream));
+export function cellHash(collection: GridLike, row: Row, column: Column, upstream?: UpstreamLookup): string {
+  return hashContent(cellContent(collection, row, column, upstream));
 }
 
 export function isSkipped(row: Row, column: Column): boolean {
@@ -217,14 +208,12 @@ export function isSkipped(row: Row, column: Column): boolean {
 export function resolveCell(collection: GridLike, row: Row, column: Column, ctx: ResolveContext): ResolveResult {
   const spec = ctx.registry.get(column.model);
   const resolvedInputs = resolveInputs(collection.slug, row, column, ctx.upstream);
-  const hash = hashContent(contentWithInputs(collection, row, column, spec, resolvedInputs.content));
-  const { common, dropped } = mergeCommonSettings(collection.defaults, row.settings, spec);
-  const prompts = renderPrompts(row, column);
+  const hash = hashContent(contentWithInputs(collection, row, column, resolvedInputs.content));
+  const { common, dropped } = honoredSettings(mergeCommonSettings(collection.defaults, row.settings), spec);
   const skipped = isSkipped(row, column) ? { skipped: true as const } : {};
   const blocked = resolvedInputs.blocked.length > 0 ? { blocked: resolvedInputs.blocked.join('; '), pending: resolvedInputs.pending } : {};
   const unsupported: string[] = [];
 
-  // Column settings: fill registry defaults, validate against the model schema.
   let settings: JsonObject = (column.settings ?? {}) as JsonObject;
   if (spec) {
     const parsed = spec.settings.strict().safeParse(column.settings ?? {});
@@ -239,19 +228,17 @@ export function resolveCell(collection: GridLike, row: Row, column: Column, ctx:
 
   const request: ResolvedRequest = {
     model: column.model,
-    prompt: prompts.prompt,
-    ...(prompts.negativePrompt !== undefined ? { negativePrompt: prompts.negativePrompt } : {}),
+    prompt: renderPrompt(row, column),
     inputs: resolvedInputs.inputs,
     count: column.count,
     common,
     settings,
     droppedKeys: dropped,
-    registryVersion: ctx.registry.version,
   };
   const precedents = resolvedInputs.precedents;
 
   if (!spec) {
-    return { hash, request, unsupported: [`unknown model ${column.model}`], precedents, ...blocked, ...skipped };
+    return { hash, request, unsupported: [], unavailable: `model ${column.model} is not available`, precedents, ...blocked, ...skipped };
   }
   const caps = spec.capabilities;
 
@@ -277,9 +264,6 @@ export function resolveCell(collection: GridLike, row: Row, column: Column, ctx:
   if (column.count > caps.count) {
     unsupported.push(`count ${column.count} exceeds the model maximum of ${caps.count}`);
   }
-  if (prompts.negativePrompt !== undefined && !caps.negativePrompt) {
-    unsupported.push('model does not support a negative prompt');
-  }
 
   const effective = effectiveInputs(row, column).inputs;
   for (const input of effective) {
@@ -301,15 +285,10 @@ export function resolveCell(collection: GridLike, row: Row, column: Column, ctx:
   if (effective.length > caps.maxInputImages) {
     unsupported.push(`${effective.length} inputs exceed the model maximum of ${caps.maxInputImages}`);
   }
-  const min = caps.minInputImages ?? 0;
-  const images = effective.filter((i) => i.role !== 'mask').length;
-  if (min > 0 && images < min) {
-    unsupported.push(min === 1 ? 'model requires an input image (an edit-only model): add a reference or a frozen asset' : `model requires at least ${min} input images`);
-  }
   if (missing.length > 0) unsupported.push(`input asset(s) not found: ${missing.join(', ')}`);
 
   if (unsupported.length === 0 && resolvedInputs.blocked.length === 0) {
-    unsupported.push(...spec.validateRequest(request, inputAssets));
+    unsupported.push(...(spec.validateRequest?.(request, inputAssets) ?? []));
   }
 
   // Unsupported on its own terms beats blocked: the reason the user can act on is the structural one.
@@ -386,13 +365,13 @@ export function createWorkbookResolver(ctx: WorkbookContext): WorkbookResolver {
       case 'needs_attention':
         return { blocked: `${label} cannot produce an output (${state.latestStatus.replace('_', ' ')}); see that cell`, pending: false };
       case 'queued':
-      case 'submitting':
       case 'running':
-      case 'downloading':
+      case 'saving':
         return { blocked: `waiting for ${label}`, pending: true };
       default:
         break;
     }
+    if (resolved.unavailable) return { blocked: `${label}: ${resolved.unavailable}`, pending: false };
     if (resolved.unsupported.length > 0) return { blocked: `${label} cannot produce an output (unsupported); see that cell`, pending: false };
     if (state.held) return { blocked: `${label} was cancelled`, pending: false };
     if (g.status === 'paused' || row.paused) return { blocked: `${label} is paused and needs generation`, pending: false };

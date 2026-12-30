@@ -4,6 +4,7 @@ import { toast } from 'sonner';
 import { logout, useAuthState } from '@/api/auth';
 import { errorMessage } from '@/api/client';
 import { useConnectionState } from '@/api/events';
+import { useModels } from '@/api/queries';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { WithTooltip } from '@/components/ui/tooltip';
@@ -41,6 +42,12 @@ const linkClass = ({ isActive }: { isActive: boolean }) =>
     isActive ? 'bg-accent font-medium text-foreground' : 'text-muted-foreground',
   );
 
+/** Why new images may have to wait. Shown everywhere, because cells only say that their model is missing. */
+function ModelsProblem() {
+  const problem = useModels().data?.problem;
+  return problem ? <p className="border-b bg-amber-500/10 px-2 py-1 text-xs text-amber-800 dark:text-amber-300">{problem}</p> : null;
+}
+
 export function Layout() {
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -61,6 +68,7 @@ export function Layout() {
           <LogoutButton />
         </div>
       </header>
+      <ModelsProblem />
       <main className="min-h-0 flex-1 overflow-auto">
         <Outlet />
       </main>

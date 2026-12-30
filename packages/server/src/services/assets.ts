@@ -55,7 +55,7 @@ export function createAssetService(ctx: ServiceContext) {
         if (!fs.existsSync(input.path)) throw invalid(`path not found: ${input.path}`);
         staged = await store.stageBytes(await fsp.readFile(input.path), mimeHint);
       } else if (input.url !== undefined) {
-        const r = await store.stageUrl(input.url, { mime: mimeHint });
+        const r = await store.stageUrl(input.url, mimeHint);
         staged = r.path;
         mimeHint = mimeHint ?? r.mime;
       } else {

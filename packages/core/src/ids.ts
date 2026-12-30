@@ -13,7 +13,7 @@ export function randomId(length = RANDOM_ID_LENGTH, random: () => number = Math.
 export const SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
 export const ROW_ID_RE = /^r[1-9][0-9]*$/;
 export const RANDOM_ID_RE = new RegExp(`^[${ID_ALPHABET}]{${RANDOM_ID_LENGTH}}$`);
-/** `provider/model`; the model part may itself contain slashes (fal: `fal/fal-ai/flux-pro/v1.1`). */
+/** `provider/model`; the model part may itself contain slashes (`openrouter/google/gemini-3-pro-image`). */
 export const MODEL_ID_RE = /^[a-z0-9-]+\/[a-z0-9][a-z0-9._-]*(?:\/[a-z0-9][a-z0-9._-]*)*$/;
 
 export const slugSchema = z.string().regex(SLUG_RE, 'must be a lowercase slug (a-z, 0-9, hyphens)');

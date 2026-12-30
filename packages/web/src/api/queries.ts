@@ -101,7 +101,9 @@ export function useModels() {
   return useQuery({
     queryKey: keys.models,
     queryFn: () => call('models.list', {}),
-    staleTime: 5 * 60 * 1000,
+    staleTime: 60 * 1000,
+    // The server is still trying to load the list.
+    refetchInterval: (query) => (query.state.data?.problem ? 15_000 : false),
   });
 }
 

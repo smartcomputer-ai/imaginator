@@ -6,8 +6,7 @@ import {
   type GenerationRef,
   type GenerationStatus,
   type JsonValue,
-  type PendingOutput,
-  type ProviderRef,
+  type StagedOutput,
 } from '@imaginator/core';
 import type { PlacedFile } from '../assets/store.js';
 import { nowIso } from '../db/index.js';
@@ -68,7 +67,7 @@ export function createGenerationService(ctx: ServiceContext) {
 
     /**
      * Pick queued generations (oldest first) accepted by `pick` and mark them
-     * `submitting` in the same transaction. Before claiming, each one is
+     * `running` in the same transaction. Before claiming, each one is
      * revalidated against current state (DESIGN §4.2): its request must still
      * be desired, its scope live, and no hold may apply. Obsolete queued work
      * is cancelled instead of submitted. Returns the claimed rows.
@@ -96,32 +95,27 @@ export function createGenerationService(ctx: ServiceContext) {
             continue;
           }
           if (!pick(g)) continue;
-          tx.update(generations).set({ status: 'submitting', startedAt: g.startedAt ?? now }).where(eq(generations.id, g.id)).run();
-          emitFor(emit, g, 'submitting');
-          claimed.push({ ...g, status: 'submitting', startedAt: g.startedAt ?? now });
+          tx.update(generations).set({ status: 'running', startedAt: g.startedAt ?? now }).where(eq(generations.id, g.id)).run();
+          emitFor(emit, g, 'running');
+          claimed.push({ ...g, status: 'running', startedAt: g.startedAt ?? now });
         }
         return claimed;
       });
     },
 
-    /** Commit the provider handle and `running` atomically (from `submitting`, or `running` on a re-issued ref). */
-    markRunning(id: string, ref: ProviderRef): boolean {
-      return transition(id, ['submitting', 'running'], { status: 'running', providerRef: ref });
-    },
-
-    /** A retryable failure: back to `submitting` with the next attempt number. */
+    /** A retryable failure: note it and the next attempt number. */
     markRetrying(id: string, attempt: number, error: GenerationError): boolean {
-      return transition(id, ['submitting', 'running'], { status: 'submitting', attempt, providerRef: null, error });
+      return transition(id, ['running'], { attempt, error });
     },
 
-    /** Outputs are known (staged files or URLs): commit `downloading` before fetching anything remote. */
-    markDownloading(id: string, pending: PendingOutput[], cost: number | undefined, providerMeta: JsonValue | undefined): boolean {
-      return transition(id, ['submitting', 'running'], {
-        status: 'downloading',
-        pendingOutputs: pending,
-        cost: cost ?? null,
-        providerMeta: providerMeta ?? null,
-      });
+    /** Nothing was sent: wait in the queue again. */
+    markQueued(id: string): boolean {
+      return transition(id, ['running'], { status: 'queued', startedAt: null });
+    },
+
+    /** The images are on disk: from here on a restart loses nothing that was paid for. */
+    markSaving(id: string, staged: StagedOutput[], cost: number | undefined, details: JsonValue | undefined): boolean {
+      return transition(id, ['running'], { status: 'saving', staged, cost: cost ?? null, details: details ?? null });
     },
 
     /** Insert asset rows, link outputs, and mark `succeeded` in one transaction. */
@@ -149,7 +143,7 @@ export function createGenerationService(ctx: ServiceContext) {
             .run();
         }
         tx.update(generations)
-          .set({ status: 'succeeded', outputs: placed.map((p) => p.id), pendingOutputs: null, error: null, finishedAt: now })
+          .set({ status: 'succeeded', outputs: placed.map((p) => p.id), staged: null, error: null, finishedAt: now })
           .where(eq(generations.id, id))
           .run();
         for (const p of placed) emit({ type: 'asset.created', id: p.id });
@@ -162,17 +156,13 @@ export function createGenerationService(ctx: ServiceContext) {
       return transition(id, ACTIVE, { status: 'failed', error, finishedAt: nowIso() });
     },
 
-    markUnsupported(id: string, error: GenerationError): boolean {
-      return transition(id, ACTIVE, { status: 'unsupported', error: { ...error, retryable: false }, finishedAt: nowIso() });
-    },
-
     markNeedsAttention(id: string, message: string, code = 'needs_attention'): boolean {
       return transition(id, ACTIVE, { status: 'needs_attention', error: { message, code, retryable: false }, finishedAt: nowIso() });
     },
 
-    /** Cancel an active generation (queued at once; submitted only after confirmed remote cancellation). */
-    markCancelled(id: string, from: GenerationStatus[] = ACTIVE): boolean {
-      return transition(id, from, { status: 'cancelled', finishedAt: nowIso() });
+    /** Cancel work that has no image yet. */
+    markCancelled(id: string): boolean {
+      return transition(id, ['queued', 'running'], { status: 'cancelled', finishedAt: nowIso() });
     },
 
     /** Cancel every queued generation in the given cells of a collection. */

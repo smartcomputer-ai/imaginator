@@ -100,7 +100,7 @@ export type Progress = z.infer<typeof progressSchema>;
 export const collectionViewSchema = collectionSchema.extend({
   cells: z.array(cellViewSchema),
   cursor: cursorSchema,
-  inFlight: z.number().int().describe('Generations in submitting/running/downloading'),
+  inFlight: z.number().int().describe('Generations in running/saving'),
   queued: z.number().int(),
   progress: progressSchema,
 });
@@ -131,12 +131,11 @@ export const modelInfoSchema = z.object({
   provider: z.string(),
   kind: z.enum(['image', 'video']),
   description: z.string().optional(),
-  pricing: z.string().optional().describe('Human-readable list price; per-generation cost is estimated from it'),
+  pricing: z.string().optional().describe('Human-readable list price'),
+  notRecommended: z.string().optional().describe('Why the model is not suggested, e.g. that a newer one replaces it. It still works'),
   capabilities: z.object({
     inputRoles: z.array(z.string()),
     maxInputImages: z.number().int(),
-    minInputImages: z.number().int().optional(),
-    negativePrompt: z.boolean(),
     commonKeys: z.array(commonKeySchema),
     count: z.number().int(),
     aspectRatios: z.array(z.string()).optional(),
@@ -144,7 +143,6 @@ export const modelInfoSchema = z.object({
     outputFormats: z.array(z.string()).optional(),
   }),
   settingsSchema: jsonValueSchema.describe('JSON Schema of the model-specific settings'),
-  settingsDefaults: jsonObjectSchema,
 });
 export type ModelInfo = z.infer<typeof modelInfoSchema>;
 
@@ -179,14 +177,12 @@ export const columnInputSchema = z.object({
   count: z.number().int().min(1).optional(),
   position: z.number().int().min(0).optional(),
   prompt: z.string().optional().describe('Recipe: prompt template, default "{prompt}"'),
-  negativePrompt: z.string().optional().describe('Recipe: negative prompt template, default "{negativePrompt}"; "" drops it'),
   inputs: columnInputsSchema.optional().describe("Recipe: replaces the row's inputs; references here name a column (flux = same row's flux output)"),
 });
 export type ColumnInput = z.infer<typeof columnInputSchema>;
 
 export const rowInputSchema = z.object({
   prompt: z.string(),
-  negativePrompt: z.string().optional(),
   inputs: rowInputsSchema.optional(),
   settings: commonSettingsSchema.optional(),
   columns: z.array(columnIdSchema).optional().describe('Sparse row: run only in these columns'),
@@ -244,7 +240,10 @@ export const commandDefs = {
     kind: 'read',
     description: 'List available models with capabilities and their settings schema.',
     input: z.object({}),
-    output: z.object({ models: z.array(modelInfoSchema), registryVersion: z.string() }),
+    output: z.object({
+      models: z.array(modelInfoSchema),
+      problem: z.string().optional().describe('Why the list could not be loaded or refreshed'),
+    }),
   }),
 
   'collections.list': def({
@@ -386,7 +385,6 @@ export const commandDefs = {
       count: z.number().int().min(1).optional(),
       position: z.number().int().min(0).optional(),
       prompt: z.string().nullable().optional().describe('Recipe: prompt template; null restores "{prompt}"'),
-      negativePrompt: z.string().nullable().optional().describe('Recipe: negative prompt template; null restores "{negativePrompt}"'),
       inputs: columnInputsSchema.nullable().optional().describe("Recipe: replacement inputs; null inherits the row's inputs again"),
     }),
     output: z.object({ column: columnSchema, ...cursorOut }),
@@ -421,7 +419,6 @@ export const commandDefs = {
       collection: collectionArg,
       row: rowIdSchema,
       prompt: z.string().optional(),
-      negativePrompt: z.string().nullable().optional(),
       inputs: rowInputsSchema.optional(),
       settings: commonSettingsSchema.nullable().optional(),
       columns: z.array(columnIdSchema).nullable().optional().describe('Sparse row: run only in these columns; null = every column'),

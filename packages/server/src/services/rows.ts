@@ -104,7 +104,6 @@ export function addRowsTx(tx: Tx, emit: Emit, slug: string, inputs: RowInput[], 
         collection: slug,
         id,
         prompt: input.prompt,
-        negativePrompt: input.negativePrompt ?? null,
         inputs: input.inputs ?? [],
         settings: input.settings ?? null,
         columns: input.columns ?? null,
@@ -151,7 +150,6 @@ export function createRowService(ctx: ServiceContext) {
       rowId: string,
       patch: {
         prompt?: string;
-        negativePrompt?: string | null;
         inputs?: Row['inputs'];
         settings?: Row['settings'] | null;
         columns?: string[] | null;
@@ -165,7 +163,6 @@ export function createRowService(ctx: ServiceContext) {
         const set: Partial<typeof rows.$inferInsert> = {};
         let structural = false;
         if (patch.prompt !== undefined) set.prompt = patch.prompt;
-        if (patch.negativePrompt !== undefined) set.negativePrompt = patch.negativePrompt;
         if (patch.inputs !== undefined) {
           assertAssetsExist(tx, patch.inputs);
           assertReferenceTargets(tx, slug, { row: rowId }, patch.inputs);
@@ -247,7 +244,6 @@ export function createRowService(ctx: ServiceContext) {
         const [copy] = addRowsTx(tx, emit, slug, [
           {
             prompt: src.prompt,
-            ...(src.negativePrompt !== undefined ? { negativePrompt: src.negativePrompt } : {}),
             inputs: src.inputs,
             ...(src.settings ? { settings: src.settings } : {}),
             ...(src.columns ? { columns: src.columns } : {}),

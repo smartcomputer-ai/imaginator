@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { z } from 'zod';
 import type { App } from '../src/app.js';
-import { mockProvider } from '../src/providers/mock.js';
+import { createMockBackend, mockModels } from '../src/backend/mock.js';
 import { pngBase64 } from './fixtures.js';
 import { bootApp, cell, generateCalls, genRows, run, settle, statusMap, mockControl } from './helpers.js';
 
@@ -63,14 +62,13 @@ describe('reconciliation', () => {
     expect(Object.values(statusMap(v3)).every((s) => s === 'succeeded')).toBe(true);
   });
 
-  it('setting a common key the model ignores is not an edit', async () => {
+  it('a common key that the model ignores is recorded', async () => {
     app = await bootApp();
-    await run(app, 'collections.create', { slug: 'c', columns: [{ model: 'mock/text-only' }], rows: [{ prompt: 'one' }] });
-    const v1 = await settle(app, 'c');
-    await run(app, 'rows.update', { collection: 'c', row: 'r1', settings: { aspectRatio: '16:9' } });
-    const v2 = await settle(app, 'c');
-    expect(cell(v2, 'r1', 'text-only').generation).toBe(cell(v1, 'r1', 'text-only').generation);
-    expect(cell(v2, 'r1', 'text-only').droppedKeys).toEqual(['aspectRatio']);
+    await run(app, 'collections.create', { slug: 'c', columns: [{ model: 'mock/text-only' }], rows: [{ prompt: 'one', settings: { aspectRatio: '16:9' } }] });
+    const view = await settle(app, 'c');
+    expect(cell(view, 'r1', 'text-only').status).toBe('succeeded');
+    expect(cell(view, 'r1', 'text-only').droppedKeys).toEqual(['aspectRatio']);
+    expect(genRows(app, 'c')[0]!.request.common).toEqual({});
   });
 
   it('pause, edit several things, resume → one wave', async () => {
@@ -116,14 +114,14 @@ describe('reconciliation', () => {
     await mockControl.waitForHeld(1, 'p2');
     let view = app.services.collections.get('c');
     expect(cell(view, 'r1', 'fast').status).toBe('missing');
-    expect(cell(view, 'r2', 'fast').status).toBe('submitting');
+    expect(cell(view, 'r2', 'fast').status).toBe('running');
     mockControl.release();
     unhold();
     await settle(app, 'c');
 
     // Add a row while holding submissions so it stays queued; pause it → cancelled.
     const config = app.config;
-    config.globalConcurrency = 0;
+    config.concurrency = 0;
     await run(app, 'rows.add', { collection: 'c', rows: [{ prompt: 'p3' }] });
     await app.reconciler.settled('c');
     view = app.services.collections.get('c');
@@ -134,7 +132,7 @@ describe('reconciliation', () => {
     expect(cell(view, 'r3', 'fast').status).toBe('missing');
     expect(genRows(app, 'c', 'r3').map((g) => g.status)).toEqual(['cancelled']);
 
-    config.globalConcurrency = 8;
+    config.concurrency = 8;
     await run(app, 'rows.resume', { collection: 'c', rows: ['r1', 'r3'] });
     view = await settle(app, 'c');
     expect(Object.values(statusMap(view)).every((s) => s === 'succeeded')).toBe(true);
@@ -172,66 +170,65 @@ describe('reconciliation', () => {
     expect(byAddress.generation.id).toBe(g1);
   });
 
-  it('registry default change (and version bump) causes no new run', async () => {
-    const dir = (await bootApp()).config.dataDir;
-    await app?.stop();
-    app = await bootApp({ dataDir: dir });
-    await run(app, 'collections.create', { slug: 'c', columns: [{ model: 'mock/fast' }], rows: [{ prompt: 'x' }] });
-    const v1 = await settle(app, 'c');
-    expect(cell(v1, 'r1', 'fast').status).toBe('succeeded');
+  it('a model that disappears and comes back changed costs nothing', async () => {
+    app = await bootApp();
+    const dir = app.config.dataDir;
+    await run(app, 'collections.create', { slug: 'c', columns: [{ model: 'mock/fast' }], defaults: { aspectRatio: '1:1', seed: 3 }, rows: [{ prompt: 'x' }] });
+    const before = cell(await settle(app, 'c'), 'r1', 'fast');
     await app.stop();
 
-    const patched = {
-      ...mockProvider,
-      models: mockProvider.models.map((m) =>
-        m.id === 'mock/fast' ? { ...m, settings: z.object({ hue: z.number().optional(), delayMs: z.number().int().default(1234) }) } : m,
-      ),
-    };
-    app = await bootApp({ dataDir: dir, deps: { providers: [patched], registryVersion: 'v-next' }, resetMock: false });
-    const v2 = await settle(app, 'c');
-    expect(cell(v2, 'r1', 'fast').generation).toBe(cell(v1, 'r1', 'fast').generation);
-    expect(genRows(app, 'c')).toHaveLength(1);
-    expect(generateCalls('x')).toHaveLength(1);
-
-    // A genuinely new cell records the new defaults and version in its snapshot.
+    const models = Object.values(mockModels).filter((m) => m.id !== 'mock/fast');
+    const backend = createMockBackend(models);
+    app = await bootApp({ dataDir: dir, deps: { backend }, resetMock: false });
+    let view = await settle(app, 'c');
+    expect(cell(view, 'r1', 'fast')).toMatchObject({ status: 'succeeded', generation: before.generation });
+    expect(cell(view, 'r1', 'fast').stale).toBeUndefined();
+    // New work waits for the model instead of failing.
     await run(app, 'rows.add', { collection: 'c', rows: [{ prompt: 'y' }] });
-    await settle(app, 'c');
-    const g = genRows(app, 'c', 'r2')[0]!;
-    expect(g.request.settings).toEqual({ delayMs: 1234 });
-    expect(g.request.registryVersion).toBe('v-next');
+    view = await settle(app, 'c');
+    expect(cell(view, 'r2', 'fast')).toMatchObject({ status: 'blocked', blocked: 'model mock/fast is not available' });
+    expect(genRows(app, 'c')).toHaveLength(1);
+
+    models.push({ ...mockModels.fast, capabilities: { ...mockModels.fast.capabilities, commonKeys: [] } });
+    await app.models.load();
+    view = await settle(app, 'c');
+    expect(cell(view, 'r1', 'fast').generation).toBe(before.generation);
+    expect(cell(view, 'r2', 'fast').status).toBe('succeeded');
+    expect(generateCalls('x')).toHaveLength(1);
+    expect(generateCalls('y')).toHaveLength(1);
   });
 
-  it('invalid input/mask combinations make no provider call', async () => {
+  it('invalid input/mask combinations make no call', async () => {
     app = await bootApp();
     const png = await run(app, 'assets.upload', { bytes: await pngBase64(8, 8), label: 'dot' });
     const big = await run(app, 'assets.upload', { bytes: await pngBase64(16, 16) });
     await run(app, 'collections.create', {
       slug: 'c',
-      columns: [{ model: 'mock/fast' }, { model: 'mock/img2img' }, { model: 'mock/text-only', count: 2 }],
+      columns: [{ model: 'mock/slow' }, { model: 'mock/img2img' }, { model: 'mock/text-only', count: 2 }],
       rows: [
         { prompt: 'init on text-only', inputs: [{ asset: png.asset.id, role: 'init' }] },
         { prompt: 'mask size mismatch', inputs: [{ asset: png.asset.id, role: 'init' }, { asset: big.asset.id, role: 'mask', maskFor: 0 }] },
-        { prompt: 'negative on text-only', negativePrompt: 'blur' },
+        { prompt: 'wrong size', settings: { size: '9x9' } },
       ],
     });
     const view = await settle(app, 'c');
     const s = statusMap(view);
-    expect(s['r1/fast']).toBe('unsupported');
-    expect(cell(view, 'r1', 'fast').error?.message).toMatch(/text-only/);
+    expect(s['r1/slow']).toBe('unsupported');
+    expect(cell(view, 'r1', 'slow').error?.message).toMatch(/text-only/);
     expect(s['r1/img2img']).toBe('succeeded');
     expect(s['r1/text-only']).toBe('unsupported'); // count 2 > max 1, and an init input
-    expect(s['r2/fast']).toBe('unsupported');
+    expect(s['r2/slow']).toBe('unsupported');
     expect(s['r2/img2img']).toBe('unsupported');
     expect(cell(view, 'r2', 'img2img').error?.message).toMatch(/must match its init image/);
-    expect(s['r3/fast']).toBe('unsupported');
-    expect(cell(view, 'r3', 'fast').error?.message).toMatch(/negative prompt/);
+    expect(s['r3/slow']).toBe('unsupported');
+    expect(cell(view, 'r3', 'slow').error?.message).toMatch(/size 9x9 not supported/);
     expect(s['r3/img2img']).toBe('succeeded');
-    expect(generateCalls().map((c) => c.prompt).sort()).toEqual(['init on text-only', 'negative on text-only']);
+    expect(generateCalls().map((c) => c.prompt).sort()).toEqual(['init on text-only', 'wrong size']);
 
     // Retry re-resolves: fix the row and the cell runs.
-    await run(app, 'rows.update', { collection: 'c', row: 'r3', negativePrompt: null });
+    await run(app, 'rows.update', { collection: 'c', row: 'r3', settings: null });
     const fixed = await settle(app, 'c');
-    expect(cell(fixed, 'r3', 'fast').status).toBe('succeeded');
+    expect(cell(fixed, 'r3', 'slow').status).toBe('succeeded');
   });
 
   it('removing rows and columns deletes their generations but keeps assets; delete cascades', async () => {

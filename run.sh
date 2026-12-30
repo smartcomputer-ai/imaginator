@@ -5,8 +5,7 @@
 #   ./run.sh prod       # build the web app, then serve it from the server on one port
 #
 # Reads .env (see .env.example). Honors IMAGINATOR_PORT (default 4747) and
-# IMAGINATOR_DATA_DIR. The mock provider is on automatically when no real
-# provider key is set.
+# IMAGINATOR_DATA_DIR. Uses the mock models when LIGHTSPEED_API_URL is not set.
 set -euo pipefail
 cd "$(dirname "$0")"
 

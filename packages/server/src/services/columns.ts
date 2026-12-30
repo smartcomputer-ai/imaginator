@@ -59,7 +59,6 @@ export function addColumnTx(
       count: input.count ?? 1,
       position,
       prompt: input.prompt ?? null,
-      negativePrompt: input.negativePrompt ?? null,
       inputs: input.inputs ?? null,
     })
     .run();
@@ -92,7 +91,6 @@ export function createColumnService(ctx: ServiceContext) {
         count?: number;
         position?: number;
         prompt?: string | null;
-        negativePrompt?: string | null;
         inputs?: Input[] | null;
       },
     ): { column: Column; cursor: string } {
@@ -106,7 +104,6 @@ export function createColumnService(ctx: ServiceContext) {
         if (patch.settings !== undefined) set.settings = patch.settings === null ? null : (patch.settings as never);
         if (patch.count !== undefined) set.count = patch.count;
         if (patch.prompt !== undefined) set.prompt = patch.prompt;
-        if (patch.negativePrompt !== undefined) set.negativePrompt = patch.negativePrompt;
         if (patch.inputs !== undefined) {
           checkRecipeInputs(tx, slug, columnId, patch.inputs);
           set.inputs = patch.inputs;

@@ -1,15 +1,15 @@
 # @imaginator/server
 
 SQLite (better-sqlite3 + drizzle) metadata, filesystem assets, a declarative
-reconciler + in-process runner over the `generations` table, provider adapters
-(`mock` ships; real providers register in `src/providers/index.ts`), and a Hono
-HTTP + SSE transport generated from the command registry in `@imaginator/core`.
+reconciler + in-process runner over the `generations` table, a client for the
+model API of Lightspeed (and a mock of it), and a Hono HTTP + SSE transport
+generated from the command registry in `@imaginator/core`.
 Read `docs/DESIGN.md` at the repo root first.
 
 ## Run
 
 ```sh
-cp .env.example .env            # at the repo root; IMAGINATOR_MOCK=1 enables the mock provider
+cp .env.example .env            # at the repo root; mock models until LIGHTSPEED_API_URL is set
 pnpm --filter @imaginator/server dev      # tsx watch, http://127.0.0.1:4747
 pnpm --filter @imaginator/server test     # vitest, temp data dir per test
 pnpm --filter @imaginator/server typecheck
@@ -17,10 +17,9 @@ pnpm --filter @imaginator/server typecheck
 
 Config comes from env (`.env` at the repo root is loaded by `main.ts`):
 `IMAGINATOR_DATA_DIR` (default `./data`, relative to the repo root),
-`IMAGINATOR_PORT` (4747), `IMAGINATOR_GLOBAL_CONCURRENCY` (8),
-`IMAGINATOR_<PROVIDER>_CONCURRENCY`, and one API key per provider
-(`OPENAI_API_KEY`, ...). The mock provider is on when `IMAGINATOR_MOCK=1` or
-when no real key is present. `createApp(overrides)` in `src/app.ts` boots the
+`IMAGINATOR_PORT` (4747), `IMAGINATOR_CONCURRENCY` (8), and
+`LIGHTSPEED_API_URL`, `LIGHTSPEED_UNIVERSE` and `LIGHTSPEED_API_TOKEN`. The mock
+models are used when no address is set, or with `IMAGINATOR_MOCK=1`. `createApp(overrides)` in `src/app.ts` boots the
 same thing programmatically (tests use it with a temp data dir).
 
 `AUTH_ENABLED=1` turns on authenticated mode (`AUTH_PASSWORD` for the web
@@ -33,21 +32,19 @@ comparisons. Routes: `GET /api/auth/status`, `POST /api/auth/login { password }`
 `{ error: { code: 'unauthorized' } }` (a JSON-RPC error on `/mcp`) and a
 `WWW-Authenticate: Bearer` header.
 
-## Cost estimates
+## Models and cost
 
-No provider returns a price, so every generation's `cost` is an estimate made
-by the adapter and stored on the generation. It is shown on the cell page, per
-cell in `collections.get`, and summed per column and per collection in the grid.
+Which models there are, what they take and what they cost comes from
+Lightspeed (`src/backend/lightspeed.ts`, DESIGN §4.3). `ModelLoader`
+(`src/engine/models.ts`) reads the list on boot and every ten minutes;
+`models.list` says in `problem` why it is missing or not complete. To add a
+provider or a model, set it up in Lightspeed.
 
-| Provider | How |
-|---|---|
-| `openai` | Token usage from the response × the per-million-token list prices in `OPENAI_MODELS`. Missing usage → no cost. |
-| `fal` | Each `FalModelDef` declares its endpoint's list price (`pricing`): flat per image, per output megapixel (1024×1024 = 1 MP, rounded up per image), per image by a settings tier (Nano Banana `resolution`, Ideogram `rendering_speed`), or the FLUX.2 pro rule (first output megapixel + every extra megapixel of input and output). The settings, the requested output size and, for FLUX.2 pro, the measured input sizes are recorded on the provider handle so a resumed request is priced too. Unknown dimensions → no cost rather than a guess. |
-| `mock` | $0.001 per image, never charged. |
-
-`models.list` carries a human-readable `pricing` line per model. Prices are
-copied from the providers' pages by hand; when a provider changes them, update
-the table in the adapter.
+Every generation's `cost` is what the provider reported (OpenRouter does), or
+else the tokens it used × the list price of the model, or else empty. It is
+shown on the cell page, per cell in `collections.get`, and summed per column
+and per collection in the grid. The mock says $0.001 per image and charges
+nothing.
 
 ## Browsing the API
 
@@ -64,10 +61,12 @@ description and JSON Schemas for input and output. The source of truth is
 | `src/assets/store.ts` | stage → sniff/hash/measure → atomic rename into `data/assets/<shard>/`, lazy webp thumbs, tmp sweep |
 | `src/events/bus.ts` | typed in-process bus, per-collection cursors (`<bootId>.<seq>`), `waitForCursor` |
 | `src/services/` | every DB write: one transaction, events after commit; `collections.get` builds the `CollectionView` |
-| `src/engine/reconciler.ts` | debounced per-collection passes; superseded work cancelled (queued at once, submitted only when the provider confirms) |
-| `src/engine/runner.ts` | pick loop with global/provider/model semaphores, `execute()` lifecycle, boot recovery table from DESIGN §4.2 |
-| `src/providers/mock.ts` | controllable mock provider (`mockControl.hold/release/failNext/cancelOutcome`) |
-| `src/providers/http.ts` | `fetchJson`/`fetchBytes` with timeout and opt-in retry (safe-to-repeat calls only) |
+| `src/engine/reconciler.ts` | debounced per-collection passes; superseded queued work cancelled |
+| `src/engine/runner.ts` | pick loop, `execute()` lifecycle, boot recovery (DESIGN §4.2) |
+| `src/engine/models.ts` | keeps the model registry filled from the backend |
+| `src/backend/lightspeed.ts` | Lightspeed's model API as an `ImageBackend` |
+| `src/backend/mock.ts` | controllable mock (`mockControl.hold/release/failNext`) |
+| `src/assets/download.ts` | downloads for uploads by URL |
 | `src/commands/registry.ts` | attaches `run()` to every core `CommandDef` |
 | `src/http/app.ts` | `POST /api/<command>`, `GET /api/<read command>`, `/api/events` SSE, `/assets/:id[/thumb]`, static `packages/web/dist` |
 
@@ -240,19 +239,11 @@ every cell, write a comparison.
 long-polls instead), elicitation and sampling (nothing here needs them), and
 auth (localhost tool; put it behind a tunnel with its own auth if you must).
 
-## Mock provider
+## Mock models
 
-`mock/fast`, `mock/slow` (resumable job handle, honors `size`), `mock/flaky`
-(random retryable/ambiguous failures unless `mockControl.deterministic`),
-`mock/img2img` (init + mask + reference), `mock/text-only` (count 1). In tests
-`mockControl` can hold calls at a phase (`start`, `running`, `complete`),
-release them in any order, fail the next call with a chosen kind, and choose the
-`cancel()` outcome, which is how the DESIGN §10 cases are exercised.
-
-## Adding a provider
-
-Implement `Provider` from `@imaginator/core` (`generate`, optional `resume` and
-`cancel`, `models: ModelSpec[]`), use `src/providers/http.ts` for polls,
-downloads and uploads (never retry a plain submission POST), throw
-`ProviderError` with `kind: 'ambiguous'` when a submission may have been
-accepted, and register it in `buildProviders()` in `src/providers/index.ts`.
+`mock/fast`, `mock/slow` (honors `size`), `mock/flaky` (random retryable and
+ambiguous failures unless `mockControl.deterministic`), `mock/img2img` (init +
+mask + reference), `mock/edit` (init + reference), `mock/text-only` (count 1).
+In tests `mockControl` can hold calls at a phase, release them in any order and
+fail the next call with a chosen kind, which is how the DESIGN §10 cases are
+exercised.

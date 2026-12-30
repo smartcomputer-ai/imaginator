@@ -17,8 +17,8 @@ rows = [{"prompt": p, "notes": f"{v['style']}"} for p, v in matrix(
 t0 = time.time()
 c = im.call("collections.create", slug=slug, title="Code-mode demo sweep",
             defaults={"aspectRatio": "1:1"},
-            columns=[{"model": "fal/fal-ai/flux/schnell", "id": "schnell"},
-                     {"model": "fal/fal-ai/z-image/turbo", "id": "zimage"}],
+            columns=[{"model": "openrouter/google/gemini-3.1-flash-image", "id": "gemini"},
+                     {"model": "openrouter/bytedance-seed/seedream-4.5", "id": "seedream"}],
             rows=rows)
 im.settle(slug, c["cursor"])
 col, res = im.harvest(slug, f"/tmp/{slug}")
@@ -28,5 +28,5 @@ for addr, p, cost in res: print(f"  {addr:30s} ${cost:.4f}  {p}")
 sheet = f"/tmp/{slug}/sheet.png"
 subprocess.run(["bash", "-lc", f"export PATH=$HOME/.local/gfx/bin:$PATH; "
     f"/var/lib/lightspeed-envd/.agents/skills/design-toolbox/contact-sheet.sh -o {sheet} -c 4 -w 320 "
-    f"-t 'rows=styles x cols=models' /tmp/{slug}/r*-schnell-0.png /tmp/{slug}/r*-zimage-0.png"], check=True)
+    f"-t 'rows=styles x cols=models' /tmp/{slug}/r*-gemini-0.png /tmp/{slug}/r*-seedream-0.png"], check=True)
 print("sheet:", sheet)

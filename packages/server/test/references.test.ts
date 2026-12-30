@@ -205,7 +205,7 @@ describe('sparse rows and absolute references', () => {
     await run(app, 'columns.remove', { collection: 'c', column: 'nano' });
     expect(app.services.collections.get('c').columns.map((c) => c.id)).toEqual(['flux']);
     // Likewise a row only referenced by a column recipe's same-row anchor can be removed.
-    await run(app, 'columns.add', { collection: 'c', model: 'mock/edit', id: 'film', inputs: [{ column: 'flux', role: 'init' }], negativePrompt: '' });
+    await run(app, 'columns.add', { collection: 'c', model: 'mock/edit', id: 'film', inputs: [{ column: 'flux', role: 'init' }] });
     await settle(app, 'c');
     await run(app, 'rows.remove', { collection: 'c', rows: ['r3'] });
     expect(app.services.collections.get('c').rows.map((r) => r.id)).toEqual(['r1', 'r2']);
@@ -219,23 +219,21 @@ describe('column recipes', () => {
       slug: 'c',
       columns: [
         { model: 'mock/img2img', id: 'flux' },
-        { model: 'mock/edit', id: 'film', prompt: 'add film grain', negativePrompt: '', inputs: [{ column: 'flux', role: 'init' }] },
-        { model: 'mock/edit', id: 'upscale', prompt: 'upscale', negativePrompt: '', inputs: [{ ref: 'film', role: 'init' }] },
+        { model: 'mock/edit', id: 'film', prompt: 'add film grain', inputs: [{ column: 'flux', role: 'init' }] },
+        { model: 'mock/edit', id: 'upscale', prompt: 'upscale', inputs: [{ ref: 'film', role: 'init' }] },
       ],
-      rows: [{ prompt: 'a cat', negativePrompt: 'text' }, { prompt: 'add a hat', inputs: [{ row: 'r1', role: 'init' }] }],
+      rows: [{ prompt: 'a cat' }, { prompt: 'add a hat', inputs: [{ row: 'r1', role: 'init' }] }],
     });
     const v = await settle(app, 'c');
     expect(v.cells.every((c) => c.status === 'succeeded')).toBe(true);
     const gen = (row: string, col: string) => genRows(app, 'c', row, col).find((g) => g.id === cell(v, row, col).generation)!;
     expect(gen('r1', 'film').request.prompt).toBe('add film grain');
-    expect(gen('r1', 'film').request.negativePrompt).toBeUndefined();
-    expect(gen('r1', 'flux').request.negativePrompt).toBe('text');
     expect(gen('r1', 'film').request.inputs[0]?.asset).toBe(cell(v, 'r1', 'flux').outputs[0]);
     expect(gen('r1', 'upscale').request.inputs[0]?.asset).toBe(cell(v, 'r1', 'film').outputs[0]);
     // r2's row reference went into flux only; film took r2/flux, the edited base.
     expect(gen('r2', 'flux').request.inputs[0]?.asset).toBe(cell(v, 'r1', 'flux').outputs[0]);
     expect(gen('r2', 'film').request.inputs).toEqual([{ asset: cell(v, 'r2', 'flux').outputs[0], role: 'init' }]);
-    const order = mockControl.calls.filter((c) => c.type === 'generate').map((c) => c.prompt);
+    const order = mockControl.calls.map((c) => c.prompt);
     expect(order.indexOf('add film grain')).toBeGreaterThan(order.indexOf('a cat'));
     expect(order.indexOf('upscale')).toBeGreaterThan(order.indexOf('add film grain'));
 
@@ -249,8 +247,8 @@ describe('column recipes', () => {
     await run(app, 'rows.update', { collection: 'c', row: 'r1', inputs: [] });
     const v3 = await settle(app, 'c');
     expect(cell(v3, 'r1', 'film').versions).toBe(2);
-    // Without the empty negative template the stage is unsupported: the row's negative prompt reaches a model that has none.
-    await run(app, 'columns.update', { collection: 'c', column: 'film', negativePrompt: null });
+    // A stage that cannot run blocks what reads from it.
+    await run(app, 'columns.update', { collection: 'c', column: 'film', count: 9 });
     const v4 = await settle(app, 'c');
     expect(cell(v4, 'r1', 'film').status).toBe('unsupported');
     expect(v4.progress.state).toBe('blocked');
@@ -262,33 +260,16 @@ describe('column recipes', () => {
     app = await bootApp();
     await run(app, 'collections.create', {
       slug: 'c',
-      columns: [{ model: 'mock/edit', id: 'edit' }, { model: 'mock/text-only' }],
-      rows: [{ prompt: 'a cat' }, { prompt: 'add a hat', inputs: [{ ref: 'r1/edit', role: 'init' }] }],
+      columns: [{ model: 'mock/img2img', id: 'big', count: 9 }, { model: 'mock/edit', id: 'edit' }, { model: 'mock/text-only' }],
+      rows: [{ prompt: 'a cat' }, { prompt: 'add a hat', inputs: [{ ref: 'r1/big', role: 'init' }] }],
     });
     const v = await settle(app, 'c');
-    // r1/edit is unsupported (no image), so r2's reference cannot resolve; but text-only could never take an init anyway.
-    expect(cell(v, 'r1', 'edit').status).toBe('unsupported');
-    expect(cell(v, 'r2', 'edit').blocked).toBe('r1/edit cannot produce an output (unsupported); see that cell');
+    // r1/big is unsupported (count 9), so r2's reference cannot resolve; but text-only could never take an init anyway.
+    expect(cell(v, 'r1', 'big').status).toBe('unsupported');
+    expect(cell(v, 'r2', 'edit').blocked).toBe('r1/big cannot produce an output (unsupported); see that cell');
     expect(cell(v, 'r2', 'text-only').status).toBe('unsupported');
     expect(cell(v, 'r2', 'text-only').error?.message).toMatch(/text-only and cannot take a init input/);
     expect(v.progress.state).toBe('blocked');
-  });
-
-  it('an edit-only model with no input is unsupported locally, never a provider call', async () => {
-    app = await bootApp();
-    await run(app, 'collections.create', {
-      slug: 'c',
-      columns: [{ model: 'mock/img2img', id: 'flux' }, { model: 'mock/edit', id: 'film', prompt: 'grain', negativePrompt: '', inputs: [] }, { model: 'mock/edit', id: 'plain' }],
-      rows: [{ prompt: 'a cat' }],
-    });
-    const v = await settle(app, 'c');
-    expect(cell(v, 'r1', 'film').status).toBe('unsupported');
-    expect(cell(v, 'r1', 'film').error?.message).toMatch(/requires an input image/);
-    expect(cell(v, 'r1', 'plain').status).toBe('unsupported');
-    expect(generateCalls()).toHaveLength(1);
-    await run(app, 'columns.update', { collection: 'c', column: 'film', inputs: [{ column: 'flux', role: 'init' }] });
-    const v2 = await settle(app, 'c');
-    expect(cell(v2, 'r1', 'film').status).toBe('succeeded');
   });
 
   it('recipe references are validated and cycles across recipes and rows are refused', async () => {
@@ -396,13 +377,13 @@ describe('progress and execution controls', () => {
     mockControl.hold('complete', 'a cat');
     await run(app, 'collections.create', {
       slug: 'a',
-      columns: [{ model: 'mock/img2img', id: 'm', count: 9 }, { model: 'mock/text-only' }],
-      rows: [{ prompt: 'a cat', negativePrompt: 'no text' }],
+      columns: [{ model: 'mock/img2img', id: 'm', count: 9 }, { model: 'mock/text-only', count: 2 }],
+      rows: [{ prompt: 'a cat' }],
     });
     await run(app, 'collections.create', { slug: 'b', columns: [{ model: 'mock/edit', id: 'm' }], rows: [{ prompt: 'grain', inputs: [{ ref: 'a/r1/m', role: 'init' }] }] });
     await app.reconciler.settled('a');
     await app.reconciler.settled('b');
-    // count 9 makes a/r1/m unsupported; the negative prompt makes text-only unsupported. b waits on nothing that can move.
+    // Both columns ask for more images than their model makes at once. b waits on nothing that can move.
     const va = await settle(app, 'a');
     expect(va.progress.state).toBe('settled');
     expect(va.progress.attention.unsupported.map((u) => u.cell).sort()).toEqual(['a/r1/m', 'a/r1/text-only']);
@@ -431,7 +412,7 @@ describe('progress and execution controls', () => {
   });
 
   it('queued work is revalidated at claim time: an edit during the debounce cannot submit obsolete work', async () => {
-    app = await bootApp({ config: { reconcileDebounceMs: 300, globalConcurrency: 1 } });
+    app = await bootApp({ config: { reconcileDebounceMs: 300, concurrency: 1 } });
     mockControl.hold('complete', 'first');
     await run(app, 'collections.create', { slug: 'c', columns: [{ model: 'mock/fast' }], rows: [{ prompt: 'first' }, { prompt: 'second' }] });
     await mockControl.waitForHeld(1, 'first');

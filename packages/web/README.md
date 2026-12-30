@@ -32,7 +32,7 @@ default `dist/assets/`, so a server that serves `dist/` never has its
 | Route | Page |
 |---|---|
 | `/` | Collections list: status, rows × columns, cell counts; create / import / delete |
-| `/c/:slug` | The grid. Sticky header (title, live/paused, defaults, add column/row, export/import). Column headers with model settings; row headers with prompt, negative prompt, inputs, common settings, pause, notes. Cells show the current image or a status badge; hover for regenerate / retry / cancel |
+| `/c/:slug` | The grid. Sticky header (title, live/paused, defaults, add column/row, export/import). Column headers with model settings; row headers with prompt, inputs, common settings, pause, notes. Cells show the current image or a status badge; hover for regenerate / retry / cancel |
 | `/c/:slug/:row/:col` | Cell detail: large image(s), version strip, resolved request, error, timing, cost, "use as input", download |
 | `/assets` | Asset library: filter by origin/label, inline labels, upload (button, drop zone), copy id, "Add to row…" |
 
@@ -63,7 +63,7 @@ Query keys:
 | `['cell', address]` | `cells.get` |
 | `['generation', ref]` | `generations.get` |
 | `['assets', filters]` | `assets.list` |
-| `['models']` | `models.list` (5 min stale time) |
+| `['models']` | `models.list` (1 min stale time; every 15 s while the list has a problem) |
 
 `useCommand(name)` wraps a command in a `useMutation`. After success it
 updates the cache:
@@ -106,6 +106,7 @@ the asset picker, and the library all share `useUploadFiles()`.
 api/         client.ts (RPC), queries.ts (keys, hooks, cache policy), events.ts (SSE), upload.ts
 components/  Layout, StatusBadge, SettingsForm (JSON-Schema → form), CommonSettingsForm,
              InlineEdit, AssetPicker, AddToRowDialog, ui/ (button, input, dialog, popover, …)
-features/grid/  GridHeader, ColumnHeader, RowHeader, GridCell, AddColumnDialog, AddRowDialog
+features/grid/  GridHeader, ColumnHeader, RowHeader, GridCell, AddColumnDialog, AddRowDialog,
+             ModelPicker, RecipeEditor
 pages/       CollectionsPage, GridPage, CellPage, AssetsPage
 ```

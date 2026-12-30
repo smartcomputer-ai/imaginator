@@ -2,7 +2,7 @@ import { z } from 'zod';
 import {
   commandDefs,
   commandNames,
-  providerIdOf,
+  providerOf,
   type CommandDef,
   type CommandName,
   type CommandOutput,
@@ -10,6 +10,7 @@ import {
   type ModelInfo,
   type ModelRegistry,
 } from '@imaginator/core';
+import type { ModelLoader } from '../engine/models.js';
 import { ServiceError } from '../errors.js';
 import type { Services } from '../services/index.js';
 
@@ -23,31 +24,23 @@ export type CommandRegistry = { [N in CommandName]: Command<N> };
 type Handlers = { [N in CommandName]: (input: CommandParsedInput<N>) => Promise<CommandOutput<N>> | CommandOutput<N> };
 
 function modelInfo(registry: ModelRegistry): ModelInfo[] {
-  return registry.list().map((spec) => {
-    let settingsSchema: unknown = {};
-    try {
-      settingsSchema = z.toJSONSchema(spec.settings, { unrepresentable: 'any' });
-    } catch {
-      settingsSchema = { type: 'object' };
-    }
-    return {
-      id: spec.id,
-      name: spec.name,
-      provider: providerIdOf(spec.id),
-      kind: spec.kind,
-      ...(spec.description !== undefined ? { description: spec.description } : {}),
-      ...(spec.pricing !== undefined ? { pricing: spec.pricing } : {}),
-      capabilities: { ...spec.capabilities },
-      settingsSchema: settingsSchema as ModelInfo['settingsSchema'],
-      settingsDefaults: registry.defaultsFor(spec.id) as ModelInfo['settingsDefaults'],
-    };
-  });
+  return registry.list().map((spec) => ({
+    id: spec.id,
+    name: spec.name,
+    provider: providerOf(spec.id),
+    kind: spec.kind,
+    ...(spec.description !== undefined ? { description: spec.description } : {}),
+    ...(spec.pricing !== undefined ? { pricing: spec.pricing } : {}),
+    ...(spec.notRecommended !== undefined ? { notRecommended: spec.notRecommended } : {}),
+    capabilities: { ...spec.capabilities },
+    settingsSchema: z.toJSONSchema(spec.settings) as ModelInfo['settingsSchema'],
+  }));
 }
 
-export function createHandlers(services: Services, registry: ModelRegistry): Handlers {
+export function createHandlers(services: Services, registry: ModelRegistry, models: ModelLoader): Handlers {
   const { collections, columns, rows, cells, generations, assets } = services;
   return {
-    'models.list': () => ({ models: modelInfo(registry), registryVersion: registry.version }),
+    'models.list': () => ({ models: modelInfo(registry), ...(models.problem !== undefined ? { problem: models.problem } : {}) }),
 
     'collections.list': () => ({ collections: collections.list() }),
     'collections.get': (i) => collections.get(i.collection),
@@ -94,8 +87,8 @@ export function createHandlers(services: Services, registry: ModelRegistry): Han
 }
 
 /** Attach `run()` to every core `CommandDef`. */
-export function createCommandRegistry(services: Services, registry: ModelRegistry): CommandRegistry {
-  const handlers = createHandlers(services, registry);
+export function createCommandRegistry(services: Services, registry: ModelRegistry, models: ModelLoader): CommandRegistry {
+  const handlers = createHandlers(services, registry, models);
   const out: Partial<CommandRegistry> = {};
   for (const name of commandNames) {
     const def = commandDefs[name];

@@ -1,7 +1,6 @@
 import { asc } from 'drizzle-orm';
-import type { ModelRegistry } from '@imaginator/core';
 import type { ServerConfig } from '../config.js';
-import { collections, type GenerationRow } from '../db/schema.js';
+import { collections } from '../db/schema.js';
 import type { EventBus } from '../events/bus.js';
 import { dependentClosure } from '../services/refs.js';
 import type { Services } from '../services/index.js';
@@ -20,21 +19,17 @@ interface Pending {
  * resume/unpause and on boot, never on a timer. Derived events
  * (`collection.invalidated` / `collection.reconciled`) are emitted here and
  * never feed back into scheduling. The DB work is one transaction in the
- * reconcile service; remote cancellation of superseded submitted work happens
- * here.
+ * reconcile service.
  */
 export class Reconciler {
   private pending = new Map<string, Pending>();
   private running = new Map<string, Promise<void>>();
-  private cancelRequested = new Set<string>();
-  private background = new Set<Promise<void>>();
   private unsubscribe: (() => void) | undefined;
   private stopped = false;
 
   constructor(
     private readonly services: Services,
     private readonly bus: EventBus,
-    private readonly registry: ModelRegistry,
     private readonly config: ServerConfig,
   ) {}
 
@@ -60,7 +55,7 @@ export class Reconciler {
     this.stopped = true;
     this.unsubscribe?.();
     for (const slug of [...this.pending.keys()]) this.clearPending(slug);
-    await Promise.allSettled([...this.running.values(), ...this.background]);
+    await Promise.allSettled(this.running.values());
   }
 
   /** Schedule the collection and every collection that transitively depends on it. */
@@ -126,8 +121,8 @@ export class Reconciler {
     }
   }
 
-  /** Boot: one pass per collection. References read whatever state exists; events chain the rest. */
-  async bootPass(): Promise<void> {
+  /** One pass per collection: on boot, and when the list of models changed. */
+  async runAll(): Promise<void> {
     const slugs = this.services.ctx.db.select({ slug: collections.slug }).from(collections).orderBy(asc(collections.createdAt)).all();
     for (const { slug } of slugs) await this.run(slug);
   }
@@ -158,9 +153,8 @@ export class Reconciler {
 
   private async pass(slug: string): Promise<void> {
     if (this.stopped) return;
-    let result;
     try {
-      result = this.services.reconcile(slug);
+      this.services.reconcile(slug);
     } catch (e) {
       this.config.log(`reconcile ${slug} failed: ${(e as Error).message}`);
       return;
@@ -168,32 +162,5 @@ export class Reconciler {
     if (!this.services.collections.exists(slug)) return;
     // Always announce the pass, so waiters and dependent views refresh even when nothing was inserted.
     this.bus.emit({ type: 'collection.reconciled', collection: slug });
-    for (const g of result.superseded) this.requestCancel(g);
-  }
-
-  /** Superseded submitted work: cancel remotely when possible; only `confirmed` marks it cancelled. */
-  private requestCancel(g: GenerationRow): void {
-    if (this.cancelRequested.has(g.id)) return;
-    if (!g.providerRef) return; // still submitting: no handle to cancel with
-    const provider = this.registry.providerFor(g.request.model);
-    if (!provider?.cancel) return;
-    this.cancelRequested.add(g.id);
-    const task = provider
-      .cancel(g.providerRef)
-      .then((outcome) => {
-        if (outcome === 'confirmed') {
-          if (this.services.generations.markCancelled(g.id)) {
-            this.services.ctx.hooks.abortGenerations?.([g.id], 'cancelled');
-          }
-        } else {
-          this.config.log(`cancel of superseded generation ${g.id}: ${outcome}; monitoring continues`);
-        }
-      })
-      .catch((e) => this.config.log(`cancel of ${g.id} failed: ${(e as Error).message}`))
-      .finally(() => {
-        this.background.delete(task);
-        this.cancelRequested.delete(g.id);
-      });
-    this.background.add(task);
   }
 }

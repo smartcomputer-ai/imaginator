@@ -9,7 +9,7 @@ describe('event bus', () => {
     bus.on((e) => {
       if (e.type === 'row.updated' && e.collection === 'c' && e.row === 'r1') {
         // A listener reacting by emitting more (the runner claiming queued work).
-        bus.emit({ type: 'generation.updated', id: 'g1', collection: 'c', row: 'r1', column: 'x', status: 'submitting' });
+        bus.emit({ type: 'generation.updated', id: 'g1', collection: 'c', row: 'r1', column: 'x', status: 'running' });
       }
     });
     bus.on((e) => seen.push('cursor' in e && e.cursor ? e.cursor : e.type));

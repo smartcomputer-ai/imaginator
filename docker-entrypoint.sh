@@ -1,15 +1,13 @@
 #!/usr/bin/env bash
 # Boots Imaginator inside the container.
-#   - installs deps into the node_modules volumes when missing (first run, or after a wipe)
+#   - installs deps into the node_modules volumes (quick when nothing changed)
 #   - builds the web bundle when missing
 #   - runs the server under tsx watch, so edits to packages/*/src reload instantly
 set -euo pipefail
 cd /app
 
-if [ ! -x node_modules/.bin/tsx ]; then
-  echo "▸ installing dependencies (first run)"
-  pnpm install
-fi
+echo "▸ installing dependencies"
+pnpm install
 
 if [ ! -f packages/web/dist/index.html ]; then
   echo "▸ building web bundle (first run)"

@@ -9,7 +9,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { WithTooltip } from '@/components/ui/tooltip';
-import { RecipeEditor, Tabs, isDefaultRecipe, recipeDraftOf, recipeLacksInputs, recipePatch, stageSources, type RecipeDraft } from './RecipeEditor';
+import { RecipeEditor, Tabs, isDefaultRecipe, recipeDraftOf, recipePatch, stageSources, type RecipeDraft } from './RecipeEditor';
 
 export { refLabel, stageSources } from './RecipeEditor';
 
@@ -45,7 +45,7 @@ export function ColumnHeader({
 
   const settingCount = Object.keys(column.settings ?? {}).length;
   const sources = stageSources(column);
-  const hasRecipe = !isDefaultRecipe(recipeDraftOf(column), model);
+  const hasRecipe = !isDefaultRecipe(recipeDraftOf(column));
 
   return (
     <div className="group flex h-full min-w-0 flex-col gap-0.5 px-1 py-1 text-left">
@@ -131,7 +131,7 @@ function ColumnSettings({ slug, column, model, columns, onDone }: { slug: string
   const [count, setCount] = useState(String(column.count));
   const [settings, setSettings] = useState<JsonObject>(column.settings ?? {});
   const [recipe, setRecipe] = useState<RecipeDraft>(() => recipeDraftOf(column));
-  const [tab, setTab] = useState<Tab>(() => (isDefaultRecipe(recipeDraftOf(column), model) ? 'model' : 'recipe'));
+  const [tab, setTab] = useState<Tab>(() => (isDefaultRecipe(recipeDraftOf(column)) ? 'model' : 'recipe'));
   const update = useCommand('columns.update', { onSuccess: onDone });
   const maxCount = model?.capabilities.count;
 
@@ -157,7 +157,7 @@ function ColumnSettings({ slug, column, model, columns, onDone }: { slug: string
           onChange={setTab}
           tabs={[
             { id: 'model', label: 'Model', hint: 'Id, count, model settings' },
-            { id: 'recipe', label: isDefaultRecipe(recipe, model) ? 'Recipe' : 'Recipe •', hint: 'Prompt template and inputs: pipeline stages' },
+            { id: 'recipe', label: isDefaultRecipe(recipe) ? 'Recipe' : 'Recipe •', hint: 'Prompt template and inputs: pipeline stages' },
           ]}
         />
       </div>
@@ -169,7 +169,6 @@ function ColumnSettings({ slug, column, model, columns, onDone }: { slug: string
               {model && (
                 <div className="mt-1 flex flex-wrap gap-1">
                   <Badge variant="outline">{model.capabilities.inputRoles.length ? `inputs: ${model.capabilities.inputRoles.join(', ')}` : 'text only'}</Badge>
-                  {model.capabilities.negativePrompt && <Badge variant="outline">negative prompt</Badge>}
                   <Badge variant="outline">honors: {model.capabilities.commonKeys.join(', ') || 'none'}</Badge>
                 </div>
               )}
@@ -187,7 +186,7 @@ function ColumnSettings({ slug, column, model, columns, onDone }: { slug: string
             </div>
             <div className="grid gap-1">
               <Label>Model settings</Label>
-              <SettingsForm schema={model?.settingsSchema} defaults={model?.settingsDefaults} value={settings} onChange={setSettings} />
+              <SettingsForm schema={model?.settingsSchema} value={settings} onChange={setSettings} />
             </div>
           </div>
         ) : (
@@ -198,7 +197,7 @@ function ColumnSettings({ slug, column, model, columns, onDone }: { slug: string
         <Button type="button" variant="ghost" size="sm" onClick={onDone}>
           Cancel
         </Button>
-        <Button type="submit" size="sm" disabled={update.isPending || recipeLacksInputs(recipe, model)} title={recipeLacksInputs(recipe, model) ? 'The recipe replaces the inputs with an empty list, but this model needs an image' : undefined}>
+        <Button type="submit" size="sm" disabled={update.isPending}>
           Save
         </Button>
       </div>

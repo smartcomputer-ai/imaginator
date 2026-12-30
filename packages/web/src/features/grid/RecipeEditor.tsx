@@ -10,51 +10,36 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { cn } from '@/lib/utils';
 
 export const DEFAULT_PROMPT = '{prompt}';
-export const DEFAULT_NEGATIVE = '{negativePrompt}';
 
 /** The editable recipe of a column; defaults mean "the row, verbatim". */
 export interface RecipeDraft {
   prompt: string;
-  negativePrompt: string;
   inputs: Input[] | null;
 }
 
-export function recipeDraftOf(column?: Pick<Column, 'prompt' | 'negativePrompt' | 'inputs'>): RecipeDraft {
-  return { prompt: column?.prompt ?? DEFAULT_PROMPT, negativePrompt: column?.negativePrompt ?? DEFAULT_NEGATIVE, inputs: column?.inputs ?? null };
+export function recipeDraftOf(column?: Pick<Column, 'prompt' | 'inputs'>): RecipeDraft {
+  return { prompt: column?.prompt ?? DEFAULT_PROMPT, inputs: column?.inputs ?? null };
 }
 
 /** Fields to send on create (omit defaults) or update (null restores defaults). */
-export function recipePatch(d: RecipeDraft, mode: 'create'): { prompt?: string; negativePrompt?: string; inputs?: Input[] };
-export function recipePatch(d: RecipeDraft, mode: 'update'): { prompt: string | null; negativePrompt: string | null; inputs: Input[] | null };
+export function recipePatch(d: RecipeDraft, mode: 'create'): { prompt?: string; inputs?: Input[] };
+export function recipePatch(d: RecipeDraft, mode: 'update'): { prompt: string | null; inputs: Input[] | null };
 export function recipePatch(d: RecipeDraft, mode: 'create' | 'update') {
   if (mode === 'create') {
     return {
       ...(d.prompt === DEFAULT_PROMPT ? {} : { prompt: d.prompt }),
-      ...(d.negativePrompt === DEFAULT_NEGATIVE ? {} : { negativePrompt: d.negativePrompt }),
       ...(d.inputs === null ? {} : { inputs: d.inputs }),
     };
   }
   return {
     prompt: d.prompt === DEFAULT_PROMPT ? null : d.prompt,
-    negativePrompt: d.negativePrompt === DEFAULT_NEGATIVE ? null : d.negativePrompt,
     inputs: d.inputs,
   };
 }
 
-/** A replacement list that cannot satisfy the model's minimum inputs (the cells would all be unsupported). */
-export function recipeLacksInputs(d: RecipeDraft, model: ModelInfo | undefined): boolean {
-  const min = model?.capabilities.minInputImages ?? 0;
-  return d.inputs !== null && min > 0 && d.inputs.filter((i) => i.role !== 'mask').length < min;
-}
-
-/**
- * "Nothing configured": the row is used as written. For a model without
- * negative prompt support, an empty negative template is the natural default
- * (the only value that keeps its cells supported), so it does not count.
- */
-export function isDefaultRecipe(d: RecipeDraft, model?: ModelInfo): boolean {
-  const negativeDefault = d.negativePrompt === DEFAULT_NEGATIVE || (d.negativePrompt === '' && model !== undefined && !model.capabilities.negativePrompt);
-  return d.prompt === DEFAULT_PROMPT && negativeDefault && d.inputs === null;
+/** "Nothing configured": the row is used as written. */
+export function isDefaultRecipe(d: RecipeDraft): boolean {
+  return d.prompt === DEFAULT_PROMPT && d.inputs === null;
 }
 
 export function refLabel(i: Extract<Input, { row?: string }>): string {
@@ -95,8 +80,8 @@ export function Tabs<T extends string>({ value, onChange, tabs }: { value: T; on
 }
 
 /**
- * Prompt template, negative prompt template, and inherit-or-replace inputs
- * (DESIGN §3, Column recipes). `self` is the column being edited (excluded
+ * Prompt template and inherit-or-replace inputs (DESIGN §3, Column recipes).
+ * `self` is the column being edited (excluded
  * from reference targets); `columns` are the other columns of the grid.
  */
 export function RecipeEditor({
@@ -124,19 +109,6 @@ export function RecipeEditor({
         <TextInput id={`${idPrefix}-prompt`} value={value.prompt} onChange={(e) => onChange({ ...value, prompt: e.target.value })} placeholder="empty prompt (cells will be unsupported)" />
         <p className="text-[11px] text-muted-foreground">{'{prompt}'} is the row's prompt. A literal instruction ("add film grain") ignores it.</p>
       </div>
-      <div className="grid gap-1">
-        <Label htmlFor={`${idPrefix}-negative`}>Negative prompt template</Label>
-        <TextInput id={`${idPrefix}-negative`} value={value.negativePrompt} onChange={(e) => onChange({ ...value, negativePrompt: e.target.value })} placeholder="empty: no negative prompt" />
-        {model && !model.capabilities.negativePrompt ? (
-          <p className={cn('text-[11px]', value.negativePrompt === '' ? 'text-muted-foreground' : 'text-amber-700 dark:text-amber-300')}>
-            {value.negativePrompt === ''
-              ? 'Empty: this model takes no negative prompt, so the row\'s is dropped and cells stay supported.'
-              : 'This model takes no negative prompt; any rendered text here makes its cells unsupported. Leave it empty.'}
-          </p>
-        ) : (
-          <p className="text-[11px] text-muted-foreground">Leave empty to drop the row's negative prompt (for example on a stage whose model has none).</p>
-        )}
-      </div>
       <RecipeInputs value={value.inputs} onChange={(inputs) => onChange({ ...value, inputs })} self={self} columns={columns} model={model} />
     </div>
   );
@@ -162,8 +134,6 @@ function RecipeInputs({
   const [pickerOpen, setPickerOpen] = useState(false);
   const roles = model?.capabilities.inputRoles.length ? INPUT_ROLES.filter((r) => model.capabilities.inputRoles.includes(r)) : INPUT_ROLES;
   const textOnly = model !== undefined && model.capabilities.inputRoles.length === 0;
-  const min = model?.capabilities.minInputImages ?? 0;
-  const tooFew = min > 0 && (value?.filter((i) => i.role !== 'mask').length ?? 0) < min;
 
   return (
     <div className="grid gap-1">
@@ -185,14 +155,6 @@ function RecipeInputs({
         </SelectContent>
       </Select>
       {textOnly && value !== null && <p className="text-[11px] text-amber-700 dark:text-amber-300">This model takes no input images; cells with inputs will be unsupported.</p>}
-      {value !== null && tooFew && (
-        <p className="text-[11px] text-amber-700 dark:text-amber-300">
-          This model edits an image and cannot run without one: add a column output (a pipeline stage) or a frozen asset, or inherit the row's inputs.
-        </p>
-      )}
-      {value === null && min > 0 && (
-        <p className="text-[11px] text-muted-foreground">This model needs an input image; rows without one will be unsupported in this column. For a pipeline stage, replace the inputs with another column's output.</p>
-      )}
       {value !== null && (
         <div className="grid gap-1 rounded-md border p-2">
           <p className="text-[11px] text-muted-foreground">

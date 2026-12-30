@@ -7,17 +7,18 @@ generation engine, and the command registry.
 ## Layout
 
 - `packages/core` — types, zod schemas, IDs/addresses, `resolveCell()` + hash,
-  `Provider`/`ModelSpec` interfaces, `ModelRegistry`, command IO schemas
+  `ImageBackend`/`ModelSpec` interfaces, `ModelRegistry`, command IO schemas
   (`commandDefs`). No I/O, no Node built-ins (browser-safe). Exported from `src/`
   directly; no build step.
 - `packages/server` — SQLite (better-sqlite3), asset store, services + event
-  bus, reconciler, runner, providers (`mock` first), Hono HTTP + SSE, MCP.
+  bus, reconciler, runner, backends (Lightspeed and `mock`), Hono HTTP + SSE,
+  MCP.
 - `packages/web` — Vite + React + Tailwind UI.
 - `data/` — runtime data (gitignored): `imaginator.db`, `assets/`, `tmp/`.
 
 ## Conventions
 
-- pnpm workspaces, Node 22+, TypeScript strict, ESM (`"type": "module"`,
+- pnpm workspaces, Node 24+, TypeScript strict, ESM (`"type": "module"`,
   relative imports end in `.js`). zod v4.
 - `pnpm typecheck` and `pnpm test` from the root must pass. Run
   `pnpm --filter @imaginator/<pkg> test` for one package.
@@ -32,5 +33,9 @@ generation engine, and the command registry.
   `coll/r3/flux-pro#2`, plain 6-char asset/generation IDs.
 - Nothing writes to the DB outside a service function; services run one
   transaction then emit events after commit.
-- Never hash anything `resolve()` adds (registry defaults, dropped keys,
-  registry version). See DESIGN §4.1.
+- Lightspeed is the only source of models and images. No provider adapters or
+  provider keys here; what is missing is added in Lightspeed. Without
+  `LIGHTSPEED_API_URL` the server uses the mock, which costs nothing.
+- Never hash anything that comes from the model list (defaults, dropped keys,
+  limits): a changed list would order and pay for images again. See DESIGN
+  §4.1.

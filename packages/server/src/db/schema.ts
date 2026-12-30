@@ -6,9 +6,8 @@ import type {
   Input,
   JsonObject,
   JsonValue,
-  PendingOutput,
-  ProviderRef,
   ResolvedRequest,
+  StagedOutput,
 } from '@imaginator/core';
 
 export const collections = sqliteTable('collections', {
@@ -36,8 +35,6 @@ export const columns = sqliteTable(
     position: integer('position').notNull(),
     /** Recipe: prompt template; null = '{prompt}'. */
     prompt: text('prompt'),
-    /** Recipe: negative prompt template; null = '{negativePrompt}'. */
-    negativePrompt: text('negative_prompt'),
     /** Recipe: replacement inputs; null = inherit the row's inputs. */
     inputs: text('inputs', { mode: 'json' }).$type<Input[] | null>(),
   },
@@ -52,7 +49,6 @@ export const rows = sqliteTable(
       .references(() => collections.slug, { onDelete: 'cascade', onUpdate: 'cascade' }),
     id: text('id').notNull(),
     prompt: text('prompt').notNull(),
-    negativePrompt: text('negative_prompt'),
     inputs: text('inputs', { mode: 'json' }).$type<Input[]>().notNull(),
     settings: text('settings', { mode: 'json' }).$type<CommonSettings | null>(),
     paused: integer('paused', { mode: 'boolean' }).notNull().default(false),
@@ -118,8 +114,8 @@ export const generations = sqliteTable(
     requestHash: text('request_hash').notNull(),
     request: text('request', { mode: 'json' }).$type<ResolvedRequest>().notNull(),
     status: text('status').$type<GenerationStatus>().notNull(),
-    providerRef: text('provider_ref', { mode: 'json' }).$type<ProviderRef | null>(),
-    pendingOutputs: text('pending_outputs', { mode: 'json' }).$type<PendingOutput[] | null>(),
+    /** Finished images waiting to become assets; only while `saving`. */
+    staged: text('staged', { mode: 'json' }).$type<StagedOutput[] | null>(),
     outputs: text('outputs', { mode: 'json' }).$type<string[]>().notNull(),
     error: text('error', { mode: 'json' }).$type<GenerationError | null>(),
     attempt: integer('attempt').notNull().default(1),
@@ -128,7 +124,7 @@ export const generations = sqliteTable(
     startedAt: text('started_at'),
     finishedAt: text('finished_at'),
     cost: real('cost'),
-    providerMeta: text('provider_meta', { mode: 'json' }).$type<JsonValue | null>(),
+    details: text('details', { mode: 'json' }).$type<JsonValue | null>(),
   },
   (t) => [
     index('generations_cell_idx').on(t.collection, t.row, t.column, t.version),

@@ -14,6 +14,9 @@ services:
       CHOKIDAR_USEPOLLING: "1"   # reliable file watching across the bind mount
     ports:
       - "8080:8080"
+    extra_hosts:
+      # for a Lightspeed on the same machine: LIGHTSPEED_API_URL=http://host.docker.internal:<port>
+      - "host.docker.internal:host-gateway"
     volumes:
       # live source: edit on the host, the server reloads itself
       - ./:/app

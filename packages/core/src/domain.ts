@@ -113,9 +113,6 @@ export const columnInputsSchema = z.array(inputSchema).superRefine((inputs, ctx)
   });
 });
 
-/** @deprecated use rowInputsSchema */
-export const inputsSchema = rowInputsSchema;
-
 // ---------------------------------------------------------------------------
 // Columns, rows, collections
 // ---------------------------------------------------------------------------
@@ -129,8 +126,6 @@ export const columnSchema = z.object({
   position: z.number().int().min(0),
   /** Recipe: prompt template, default `{prompt}`. */
   prompt: z.string().optional(),
-  /** Recipe: negative prompt template, default `{negativePrompt}`; '' drops it. */
-  negativePrompt: z.string().optional(),
   /** Recipe: absent inherits the row's inputs; present replaces them. */
   inputs: columnInputsSchema.optional(),
 });
@@ -139,7 +134,6 @@ export type Column = z.infer<typeof columnSchema>;
 export const rowSchema = z.object({
   id: rowIdSchema,
   prompt: z.string(),
-  negativePrompt: z.string().optional(),
   inputs: rowInputsSchema,
   settings: commonSettingsSchema.optional(),
   /** Sparse row: run only in these columns; absent = every column. */
@@ -201,9 +195,8 @@ export type Asset = z.infer<typeof assetSchema>;
 
 export const GENERATION_STATUSES = [
   'queued',
-  'submitting',
   'running',
-  'downloading',
+  'saving',
   'succeeded',
   'failed',
   'cancelled',
@@ -214,7 +207,7 @@ export const generationStatusSchema = z.enum(GENERATION_STATUSES);
 export type GenerationStatus = (typeof GENERATION_STATUSES)[number];
 
 /** Statuses in which the runner still owns the generation. */
-export const ACTIVE_STATUSES: readonly GenerationStatus[] = ['queued', 'submitting', 'running', 'downloading'];
+export const ACTIVE_STATUSES: readonly GenerationStatus[] = ['queued', 'running', 'saving'];
 /** Terminal statuses that still satisfy a cell (no automatic rerun). */
 export const TERMINAL_STATUSES: readonly GenerationStatus[] = ['succeeded', 'failed', 'unsupported', 'needs_attention'];
 
@@ -229,50 +222,27 @@ export const generationErrorSchema = z.object({
 });
 export type GenerationError = z.infer<typeof generationErrorSchema>;
 
-/** Adapter-owned, versioned, persisted handle. Never contains API keys. */
-export const providerRefSchema = z.object({
-  version: z.number().int(),
-  model: modelIdSchema,
-  data: jsonObjectSchema,
-});
-export type ProviderRef = z.infer<typeof providerRefSchema>;
-
-export const remoteOutputSchema = z.object({
-  url: z.string(),
-  mime: z.string().optional(),
-  meta: jsonValueSchema.optional(),
-});
-export type RemoteOutput = z.infer<typeof remoteOutputSchema>;
-
-export const stagedOutputSchema = z.object({
-  stagedPath: z.string(),
-  mime: z.string(),
-  meta: jsonValueSchema.optional(),
-});
+/** A finished image that is on disk but not an asset yet. Paid for, so it survives a restart. */
+export const stagedOutputSchema = z.object({ stagedPath: z.string(), mime: z.string() });
 export type StagedOutput = z.infer<typeof stagedOutputSchema>;
-
-export const pendingOutputSchema = z.union([remoteOutputSchema, stagedOutputSchema]);
-export type PendingOutput = z.infer<typeof pendingOutputSchema>;
 
 /**
  * The resolved application request: what `resolve()` produced from the
- * collection content plus registry defaults. Immutable once the generation is
+ * collection content. Immutable once the generation is
  * inserted. `requestHash` is NOT a hash of this object (see DESIGN §4.1).
  */
 export const resolvedRequestSchema = z.object({
   model: modelIdSchema,
   prompt: z.string(),
-  negativePrompt: z.string().optional(),
   /** Always asset inputs: row references are resolved to the upstream cell's output. */
   inputs: z.array(assetInputSchema),
   count: z.number().int().min(1),
   /** Common settings after defaults and after dropping unsupported keys. */
   common: commonSettingsSchema,
-  /** Column model settings with registry defaults filled in. */
+  /** Column model settings. */
   settings: jsonObjectSchema,
   /** Common keys that were set but are not honored by the model. */
   droppedKeys: z.array(commonKeySchema),
-  registryVersion: z.string(),
 });
 export type ResolvedRequest = z.infer<typeof resolvedRequestSchema>;
 
@@ -292,14 +262,12 @@ export const generationSchema = z.object({
   requestHash: z.string(),
   request: resolvedRequestSchema,
   status: generationStatusSchema,
-  providerRef: providerRefSchema.optional(),
-  pendingOutputs: z.array(pendingOutputSchema).optional(),
   outputs: z.array(assetIdSchema),
   error: generationErrorSchema.optional(),
   attempt: z.number().int().min(1),
   forced: z.boolean(),
   timing: generationTimingSchema,
   cost: z.number().optional(),
-  providerMeta: jsonValueSchema.optional(),
+  details: jsonValueSchema.optional(),
 });
 export type Generation = z.infer<typeof generationSchema>;

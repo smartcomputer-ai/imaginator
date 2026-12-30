@@ -3,7 +3,7 @@ export * from './sha256.js';
 export * from './ids.js';
 export * from './settings.js';
 export * from './domain.js';
-export * from './provider.js';
+export * from './model.js';
 export * from './registry.js';
 export * from './resolve.js';
 export * from './events.js';

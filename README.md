@@ -1,6 +1,6 @@
 # Imaginator
 
-**Run image generation experiments across different models and providers.**
+**Run image generation experiments across different models and providers, through [Lightspeed](https://github.com/smartcomputer-ai/lightspeed).**
 
 **Work in a grid: prompts are rows, models are columns.** Think, "Excel for image prompts". Any changes to a row or column immediately regenerates the relevant cells in parallel.
 
@@ -14,17 +14,35 @@ Designed to be used by agents via an MCP backend for rapid experimentation.
 ```sh
 corepack enable            # pnpm via corepack
 pnpm install
-cp .env.example .env       # then add your provider API keys
+cp .env.example .env       # then say where Lightspeed is, see below
 pnpm dev                   # server on :4747, web on :5173
 ```
 
 Open http://localhost:5173.
 
-Providers are enabled by the keys in `.env` (`OPENAI_API_KEY`, `FAL_KEY`,
-`BFL_API_KEY`, `GOOGLE_API_KEY`, `REPLICATE_API_TOKEN`). To try it without
-spending anything, leave the keys empty or set `IMAGINATOR_MOCK=1`: the
-`mock/*` models render prompts onto colored images and exercise the whole
-workflow.
+Without any settings, the `mock/*` models render prompts onto colored images.
+They cost nothing and exercise the whole workflow.
+
+Needs Node 24 or newer.
+
+## Connect Lightspeed
+
+Imaginator has no provider keys. It uses the image models of one Lightspeed
+universe, with the providers that are set up there (OpenAI,
+OpenRouter). Set in `.env`:
+
+```sh
+LIGHTSPEED_API_URL=https://lightspeed.example.com
+LIGHTSPEED_UNIVERSE=my-universe
+LIGHTSPEED_API_TOKEN=...
+```
+
+For the key, create a service user in Lightspeed, give it the role
+**Contributor** in that universe, and create an API key for it. A Lightspeed
+runtime on your own computer that asks for no login needs no key.
+
+New models appear on their own within ten minutes. If the list is empty or a
+provider is missing, the web app says why at the top of the page.
 
 ## Connect an agent (MCP)
 
@@ -84,7 +102,7 @@ with `X-Forwarded-Proto: https`.
   results are keyed by what was asked, not by when.
 - **Rows own the prompt, columns own the model.** Rows carry the prompt,
   optional input images (reference, init, mask) and common settings such as
-  aspect ratio or seed. Columns carry the model and its provider-specific
+  aspect ratio or seed. Columns carry the model and its own
   settings. That split keeps every cell in a column comparable.
 - **Pause to plan, resume to run.** A paused collection can be edited freely;
   resuming runs one wave of generations for everything that is missing.
@@ -107,8 +125,8 @@ pnpm mcp              # stdio bridge to the running server's MCP endpoint (/mcp)
 
 | Package | What |
 |---|---|
-| `packages/core` | Domain types, zod schemas, IDs and addresses, request resolution and hashing, `Provider` interface, command IO schemas. Browser-safe, no I/O. |
-| `packages/server` | SQLite persistence, asset store, services and event bus, reconciler, runner, provider adapters, HTTP + SSE, MCP. |
+| `packages/core` | Domain types, zod schemas, IDs and addresses, request resolution and hashing, `ImageBackend` interface, command IO schemas. Browser-safe, no I/O. |
+| `packages/server` | SQLite persistence, asset store, services and event bus, reconciler, runner, Lightspeed client and mock, HTTP + SSE, MCP. |
 | `packages/web` | Vite + React grid UI. |
 
 Every operation is also a plain `POST /api/<command>` with a JSON body;

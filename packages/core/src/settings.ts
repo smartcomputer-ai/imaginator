@@ -30,7 +30,7 @@ export function isCommonKey(key: string): key is CommonKey {
 }
 
 /**
- * ModelSettings: provider-specific knobs owned by columns. Shape is validated
+ * ModelSettings: model-specific knobs owned by columns. Shape is validated
  * against the model's own zod schema at resolve time; here we only guarantee
  * JSON-ness and that no common key leaks in.
  */

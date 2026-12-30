@@ -1,20 +1,20 @@
 import path from 'node:path';
 import { serve, type ServerType } from '@hono/node-server';
-import { ModelRegistry, type Provider } from '@imaginator/core';
+import { ModelRegistry, type ImageBackend } from '@imaginator/core';
 import { AssetStore } from './assets/store.js';
 import { createCommandRegistry, type CommandRegistry } from './commands/registry.js';
+import { LightspeedBackend } from './backend/lightspeed.js';
+import { createMockBackend } from './backend/mock.js';
 import { loadConfig, REPO_ROOT, type ConfigOverrides, type ServerConfig } from './config.js';
 import { openDb } from './db/index.js';
+import { ModelLoader } from './engine/models.js';
 import { Reconciler } from './engine/reconciler.js';
 import { Runner } from './engine/runner.js';
 import { EventBus } from './events/bus.js';
 import { createHttpApp, type HttpApp } from './http/app.js';
 import { createMcpHttp, type McpHttp } from './mcp/http.js';
-import { buildProviders } from './providers/index.js';
 import { createServices, type EngineHooks, type Services } from './services/index.js';
 
-/** Recorded on every generation's request snapshot; never hashed. */
-export const REGISTRY_VERSION = '2026-09-09.1';
 /** Reported to MCP clients. */
 export const SERVER_VERSION = '0.1.0';
 
@@ -22,6 +22,7 @@ export interface App {
   config: ServerConfig;
   services: Services;
   registry: ModelRegistry;
+  models: ModelLoader;
   commands: CommandRegistry;
   bus: EventBus;
   runner: Runner;
@@ -29,7 +30,7 @@ export interface App {
   store: AssetStore;
   http: HttpApp;
   mcp: McpHttp;
-  /** Boot: reconciler boot pass → tmp sweep → runner recovery + loop. */
+  /** Boot: models → a pass over every collection → tmp sweep → runner recovery + loop. */
   start(): Promise<void>;
   /** Listen on the configured (or given) port; returns the base URL. */
   listen(port?: number): Promise<string>;
@@ -38,26 +39,27 @@ export interface App {
 }
 
 export interface AppDeps {
-  /** Replace the providers built from config (tests). */
-  providers?: Provider[];
-  registryVersion?: string;
+  /** Instead of the one that the config names (tests). */
+  backend?: ImageBackend;
 }
 
 export function createApp(overrides: ConfigOverrides = {}, deps: AppDeps = {}): App {
   const config = loadConfig(overrides);
   const opened = openDb(path.join(config.dataDir, 'imaginator.db'));
-  const registry = new ModelRegistry(deps.providers ?? buildProviders(config), deps.registryVersion ?? REGISTRY_VERSION);
+  const backend = deps.backend ?? (config.lightspeed ? new LightspeedBackend(config.lightspeed) : createMockBackend());
+  const registry = new ModelRegistry();
   const store = new AssetStore(config.dataDir);
   const bus = new EventBus();
   const hooks: EngineHooks = {};
   const services = createServices({ db: opened.db, bus, registry, store, config, hooks });
-  const reconciler = new Reconciler(services, bus, registry, config);
-  const runner = new Runner(services, registry, store, config, bus);
+  const reconciler = new Reconciler(services, bus, config);
+  const runner = new Runner(services, registry, backend, store, config, bus);
+  const models = new ModelLoader(backend, registry, () => void reconciler.runAll(), config.log);
   hooks.abortGenerations = (ids, reason) => runner.abort(ids, reason);
   hooks.reconcileSettled = (slug) => reconciler.settled(slug);
   hooks.reconcileNow = (slug) => reconciler.runNow(slug);
   hooks.reconcilePending = (slug) => reconciler.isPending(slug);
-  const commands = createCommandRegistry(services, registry);
+  const commands = createCommandRegistry(services, registry, models);
   let baseUrl: string | undefined;
   const mcp = createMcpHttp({ commands, services, store, bus, version: SERVER_VERSION, baseUrl: () => baseUrl, log: config.log });
   const http = createHttpApp({ commands, services, bus, store, mcp, webDist: path.join(REPO_ROOT, 'packages', 'web', 'dist'), auth: config.auth, log: config.log });
@@ -70,6 +72,7 @@ export function createApp(overrides: ConfigOverrides = {}, deps: AppDeps = {}): 
     config,
     services,
     registry,
+    models,
     commands,
     bus,
     runner,
@@ -82,7 +85,8 @@ export function createApp(overrides: ConfigOverrides = {}, deps: AppDeps = {}): 
       if (started) return;
       started = true;
       reconciler.start();
-      await reconciler.bootPass();
+      await models.load();
+      await reconciler.runAll();
       const swept = await store.sweepTmp(runner.stagedPathsInUse(), config.tmpGraceMs);
       if (swept > 0) config.log(`swept ${swept} stale file(s) from ${store.tmpDir}`);
       await runner.start();
@@ -101,6 +105,7 @@ export function createApp(overrides: ConfigOverrides = {}, deps: AppDeps = {}): 
     async stop() {
       if (stopped) return;
       stopped = true;
+      models.stop();
       await runner.stop();
       await reconciler.stop();
       await mcp.closeAll();

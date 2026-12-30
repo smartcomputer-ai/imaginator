@@ -2,9 +2,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export interface ProviderConfig {
-  apiKey?: string;
-  concurrency?: number;
+export interface LightspeedConfig {
+  /** Address of a Lightspeed Platform or runtime. */
+  url: string;
+  /** API key, best of a service user that may only use this universe. */
+  token?: string;
+  /** Handle or ID of the universe whose model providers are used. */
+  universe: string;
 }
 
 export interface AuthConfig {
@@ -21,16 +25,18 @@ export interface ServerConfig {
   dataDir: string;
   port: number;
   host: string;
-  globalConcurrency: number;
-  providers: Record<string, ProviderConfig>;
-  /** Mock provider enabled. On when IMAGINATOR_MOCK=1 or when no real key is present. */
-  mock: boolean;
+  /** Images that are made at the same time. */
+  concurrency: number;
+  /** Where images come from. Absent: the mock models, which cost nothing. */
+  lightspeed?: LightspeedConfig;
   /** Reconciler debounce in ms. */
   reconcileDebounceMs: number;
-  /** Runner retry budget for retryable provider errors. */
+  /** How often a call is made that fails in a way that may pass. */
   maxAttempts: number;
   /** Base backoff between attempts, ms. */
   retryBackoffMs: number;
+  /** How long queued work waits before it tries a backend again that cannot be reached, ms. */
+  unreachableWaitMs: number;
   /** Grace period before unreferenced files in data/tmp are swept on boot. */
   tmpGraceMs: number;
   /**
@@ -43,15 +49,7 @@ export interface ServerConfig {
   log: (message: string) => void;
 }
 
-export type ConfigOverrides = Partial<Omit<ServerConfig, 'providers'>> & { providers?: Record<string, ProviderConfig> };
-
-const PROVIDER_KEYS: Record<string, string> = {
-  openai: 'OPENAI_API_KEY',
-  bfl: 'BFL_API_KEY',
-  fal: 'FAL_KEY',
-  google: 'GOOGLE_API_KEY',
-  replicate: 'REPLICATE_API_TOKEN',
-};
+export type ConfigOverrides = Partial<ServerConfig>;
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 /** Repo root: packages/server/src → ../../.. */
@@ -106,40 +104,33 @@ function intEnv(env: NodeJS.ProcessEnv, key: string, fallback: number): number {
   return Number.isFinite(n) ? n : fallback;
 }
 
-export function loadConfig(overrides: ConfigOverrides = {}, env: NodeJS.ProcessEnv = process.env): ServerConfig {
-  const providers: Record<string, ProviderConfig> = {};
-  for (const [id, keyName] of Object.entries(PROVIDER_KEYS)) {
-    const apiKey = env[keyName];
-    const concurrency = env[`IMAGINATOR_${id.toUpperCase()}_CONCURRENCY`];
-    if (apiKey || concurrency) {
-      providers[id] = {
-        ...(apiKey ? { apiKey } : {}),
-        ...(concurrency ? { concurrency: Number(concurrency) } : {}),
-      };
-    }
-  }
-  const mockConcurrency = env.IMAGINATOR_MOCK_CONCURRENCY;
-  if (mockConcurrency) providers.mock = { concurrency: Number(mockConcurrency) };
-  const hasRealKey = Object.values(providers).some((p) => !!p.apiKey);
-  const mock = env.IMAGINATOR_MOCK === '1' || env.IMAGINATOR_MOCK === 'true' || !hasRealKey;
+/** LIGHTSPEED_API_URL → where images come from. IMAGINATOR_MOCK=1 leaves it unused. */
+export function loadLightspeedConfig(env: NodeJS.ProcessEnv = process.env): LightspeedConfig | undefined {
+  const url = env.LIGHTSPEED_API_URL;
+  if (!url || boolEnv(env, 'IMAGINATOR_MOCK')) return undefined;
+  const universe = env.LIGHTSPEED_UNIVERSE;
+  if (!universe) throw new Error('LIGHTSPEED_API_URL is set but LIGHTSPEED_UNIVERSE is empty');
+  return { url, universe, ...(env.LIGHTSPEED_API_TOKEN ? { token: env.LIGHTSPEED_API_TOKEN } : {}) };
+}
 
+export function loadConfig(overrides: ConfigOverrides = {}, env: NodeJS.ProcessEnv = process.env): ServerConfig {
   const dataDirRaw = env.IMAGINATOR_DATA_DIR ?? './data';
   const auth = loadAuthConfig(env);
+  const lightspeed = loadLightspeedConfig(env);
   const config: ServerConfig = {
     dataDir: path.resolve(REPO_ROOT, dataDirRaw),
     port: intEnv(env, 'IMAGINATOR_PORT', 4747),
     host: env.IMAGINATOR_HOST ?? '127.0.0.1',
-    globalConcurrency: intEnv(env, 'IMAGINATOR_GLOBAL_CONCURRENCY', 8),
-    providers,
-    mock,
+    concurrency: intEnv(env, 'IMAGINATOR_CONCURRENCY', 8),
+    ...(lightspeed ? { lightspeed } : {}),
     reconcileDebounceMs: 200,
     maxAttempts: 3,
     retryBackoffMs: 500,
+    unreachableWaitMs: 10_000,
     tmpGraceMs: 60 * 60 * 1000,
     ...(auth ? { auth } : {}),
     log: (m) => console.log(m),
     ...overrides,
-    ...(overrides.providers ? { providers: { ...providers, ...overrides.providers } } : {}),
   };
   if (overrides.dataDir) config.dataDir = path.resolve(overrides.dataDir);
   return config;

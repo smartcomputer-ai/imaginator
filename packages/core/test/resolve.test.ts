@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import type { Asset, Column, Row } from '../src/domain.js';
-import type { ModelSpec, Provider } from '../src/provider.js';
+import type { ModelSpec } from '../src/model.js';
 import { ModelRegistry } from '../src/registry.js';
-import { cellHash, createWorkbookResolver, renderPrompts, resolveCell, type CellState, type GridLike } from '../src/resolve.js';
+import { cellHash, createWorkbookResolver, renderPrompt, resolveCell, type CellState, type GridLike } from '../src/resolve.js';
 import { parseReference } from '../src/ids.js';
 
 function spec(overrides: Partial<ModelSpec> & { id: string }): ModelSpec {
@@ -13,20 +13,19 @@ function spec(overrides: Partial<ModelSpec> & { id: string }): ModelSpec {
     capabilities: {
       inputRoles: ['reference'],
       maxInputImages: 2,
-      negativePrompt: false,
+
       commonKeys: ['aspectRatio', 'seed'],
       count: 4,
       aspectRatios: ['1:1', '16:9'],
     },
     validateRequest: () => [],
-    settings: z.object({ steps: z.number().int().default(20) }),
+    settings: z.object({ steps: z.number().int().optional() }),
     ...overrides,
   };
 }
 
-function registry(specs: ModelSpec[], version = 'v1'): ModelRegistry {
-  const provider: Provider = { id: 'test', models: specs, generate: async () => ({ outputs: [] }) };
-  return new ModelRegistry([provider], version);
+function registry(specs: ModelSpec[]): ModelRegistry {
+  return new ModelRegistry(specs);
 }
 
 const asset: Asset = {
@@ -39,50 +38,43 @@ const column: Column = { id: 'm', model: 'test/m', count: 1, position: 0 };
 const coll: GridLike = { slug: 'c', defaults: {}, rows: [], columns: [] };
 
 describe('resolve', () => {
-  it('hash is stable across registry defaults and version', () => {
-    const r1 = registry([spec({ id: 'test/m', settings: z.object({ steps: z.number().default(20) }) })], 'v1');
-    const r2 = registry([spec({ id: 'test/m', settings: z.object({ steps: z.number().default(50) }) })], 'v2');
-    const a = resolveCell(coll, row, column, ctxFor(r1));
-    const b = resolveCell(coll, row, column, ctxFor(r2));
-    expect(a.hash).toBe(b.hash);
-    expect(a.request.settings).toEqual({ steps: 20 });
-    expect(b.request.settings).toEqual({ steps: 50 });
-    expect(a.request.registryVersion).toBe('v1');
-    expect(a.unsupported).toEqual([]);
+  it('the hash does not depend on what is known about the model, or whether it is known', () => {
+    const settings = { aspectRatio: '1:1', seed: 7, outputFormat: 'webp' } as const;
+    const full = registry([spec({ id: 'test/m' })]);
+    const bare = registry([spec({ id: 'test/m', capabilities: { inputRoles: [], maxInputImages: 0, commonKeys: [], count: 1 } })]);
+    const hashes = [full, bare, registry([])].map((r) => resolveCell(coll, { ...row, settings }, column, ctxFor(r)).hash);
+    expect(new Set(hashes).size).toBe(1);
   });
 
-  it('hash changes with prompt, inputs, column settings, count, and honored common keys', () => {
+  it('hash changes with prompt, inputs, column settings, count, and common keys', () => {
     const r = registry([spec({ id: 'test/m' })]);
-    const base = cellHash(coll, row, column, r.get('test/m'));
-    expect(cellHash(coll, { ...row, prompt: 'a dog' }, column, r.get('test/m'))).not.toBe(base);
-    expect(cellHash(coll, row, { ...column, count: 2 }, r.get('test/m'))).not.toBe(base);
-    expect(cellHash(coll, row, { ...column, settings: { steps: 5 } }, r.get('test/m'))).not.toBe(base);
-    expect(cellHash(coll, { ...row, settings: { seed: 1 } }, column, r.get('test/m'))).not.toBe(base);
-    expect(cellHash({ ...coll, defaults: { seed: 1 } }, row, column, r.get('test/m'))).not.toBe(base);
+    const base = cellHash(coll, row, column);
+    expect(cellHash(coll, { ...row, prompt: 'a dog' }, column)).not.toBe(base);
+    expect(cellHash(coll, row, { ...column, count: 2 })).not.toBe(base);
+    expect(cellHash(coll, row, { ...column, settings: { steps: 5 } })).not.toBe(base);
+    expect(cellHash(coll, { ...row, settings: { seed: 1 } }, column)).not.toBe(base);
+    expect(cellHash({ ...coll, defaults: { seed: 1 } }, row, column)).not.toBe(base);
     // defaults and row settings resolve to the same content
-    expect(cellHash({ ...coll, defaults: { seed: 1 } }, row, column, r.get('test/m'))).toBe(
-      cellHash(coll, { ...row, settings: { seed: 1 } }, column, r.get('test/m')),
+    expect(cellHash({ ...coll, defaults: { seed: 1 } }, row, column)).toBe(
+      cellHash(coll, { ...row, settings: { seed: 1 } }, column),
     );
   });
 
-  it('unhonored common keys do not affect the hash and are recorded as dropped', () => {
+  it('common keys that the model ignores are left out of the request and recorded', () => {
     const r = registry([spec({ id: 'test/m' })]);
-    const base = resolveCell(coll, row, column, ctxFor(r));
-    const withFormat = resolveCell(coll, { ...row, settings: { outputFormat: 'webp' } }, column, ctxFor(r));
-    expect(withFormat.hash).toBe(base.hash);
+    const withFormat = resolveCell(coll, { ...row, settings: { outputFormat: 'webp', seed: 1 } }, column, ctxFor(r));
     expect(withFormat.request.droppedKeys).toEqual(['outputFormat']);
-    expect(withFormat.request.common).toEqual({});
+    expect(withFormat.request.common).toEqual({ seed: 1 });
   });
 
   it('flags unsupported combinations without dropping anything', () => {
     const r = registry([spec({ id: 'test/m' })]);
     const res = resolveCell(
       coll,
-      { ...row, negativePrompt: 'ugly', inputs: [{ asset: asset.id, role: 'init' }], settings: { aspectRatio: '4:3' } },
+      { ...row, inputs: [{ asset: asset.id, role: 'init' }], settings: { aspectRatio: '4:3' } },
       { ...column, count: 9 },
       ctxFor(r),
     );
-    expect(res.unsupported.join('\n')).toMatch(/negative prompt/);
     expect(res.unsupported.join('\n')).toMatch(/init/);
     expect(res.unsupported.join('\n')).toMatch(/aspectRatio 4:3/);
     expect(res.unsupported.join('\n')).toMatch(/count 9/);
@@ -90,7 +82,7 @@ describe('resolve', () => {
   });
 
   it('size and aspect ratio must agree; missing assets and bad settings are unsupported', () => {
-    const r = registry([spec({ id: 'test/m', capabilities: { inputRoles: ['reference'], maxInputImages: 1, negativePrompt: false, commonKeys: ['size', 'aspectRatio'], count: 1 } })]);
+    const r = registry([spec({ id: 'test/m', capabilities: { inputRoles: ['reference'], maxInputImages: 1, commonKeys: ['size', 'aspectRatio'], count: 1 } })]);
     const bad = resolveCell({ ...coll, defaults: { size: '1024x768' } }, { ...row, settings: { aspectRatio: '1:1' } }, column, ctxFor(r));
     expect(bad.unsupported.join('\n')).toMatch(/disagree/);
     const good = resolveCell({ ...coll, defaults: { size: '1024x768' } }, { ...row, settings: { aspectRatio: '4:3' } }, column, ctxFor(r));
@@ -102,8 +94,8 @@ describe('resolve', () => {
     const unknownKey = resolveCell(coll, row, { ...column, settings: { nope: 1 } }, ctxFor(r));
     expect(unknownKey.unsupported.join('\n')).toMatch(/nope/);
     const unknownModel = resolveCell(coll, row, { ...column, model: 'test/none' }, ctxFor(r));
-    expect(unknownModel.unsupported).toEqual(['unknown model test/none']);
-    expect(unknownModel.hash).toBeTruthy();
+    expect(unknownModel.unsupported).toEqual([]);
+    expect(unknownModel.unavailable).toBe('model test/none is not available');
   });
 
   it('runs the model validator only when capability checks pass', () => {
@@ -113,7 +105,7 @@ describe('resolve', () => {
   });
 
   it('a row reference resolves to the upstream output and hashes like that asset input', () => {
-    const r = registry([spec({ id: 'test/m', capabilities: { inputRoles: ['init'], maxInputImages: 1, negativePrompt: false, commonKeys: [], count: 1 } })]);
+    const r = registry([spec({ id: 'test/m', capabilities: { inputRoles: ['init'], maxInputImages: 1, commonKeys: [], count: 1 } })]);
     const follow: Row = { ...row, id: 'r2', prompt: 'add a hat', inputs: [{ row: 'r1', role: 'init' }] };
     const frozen: Row = { ...follow, inputs: [{ asset: asset.id, role: 'init' }] };
     const resolved = resolveCell(coll, follow, column, { ...ctxFor(r), upstream: () => ({ outputs: [asset.id] }) });
@@ -134,7 +126,7 @@ describe('resolve', () => {
   });
 
   it('reference anchors: absolute column on a row, same-row column on a column, other collection', () => {
-    const r = registry([spec({ id: 'test/m', capabilities: { inputRoles: ['init'], maxInputImages: 1, negativePrompt: false, commonKeys: [], count: 1 } })]);
+    const r = registry([spec({ id: 'test/m', capabilities: { inputRoles: ['init'], maxInputImages: 1, commonKeys: [], count: 1 } })]);
     const seen: string[] = [];
     const up = (t: { collection: string; row: string; column: string }) => {
       seen.push(`${t.collection}/${t.row}/${t.column}`);
@@ -152,15 +144,13 @@ describe('resolve', () => {
   });
 
   it('column recipes: templates render, a replacing column ignores row inputs, sparse rows skip', () => {
-    const r = registry([spec({ id: 'test/m', capabilities: { inputRoles: ['init'], maxInputImages: 1, negativePrompt: true, commonKeys: [], count: 1 } })]);
-    const base: Row = { ...row, prompt: 'a cat', negativePrompt: 'text', inputs: [{ asset: asset.id, role: 'init' }] };
+    const r = registry([spec({ id: 'test/m', capabilities: { inputRoles: ['init'], maxInputImages: 1, commonKeys: [], count: 1 } })]);
+    const base: Row = { ...row, prompt: 'a cat', inputs: [{ asset: asset.id, role: 'init' }] };
     const plain = resolveCell(coll, base, column, ctxFor(r));
     expect(plain.request.prompt).toBe('a cat');
-    expect(plain.request.negativePrompt).toBe('text');
-    const stage: Column = { ...column, id: 'film', prompt: 'add film grain', negativePrompt: '', inputs: [{ column: 'm', role: 'init' }] };
+    const stage: Column = { ...column, id: 'film', prompt: 'add film grain', inputs: [{ column: 'm', role: 'init' }] };
     const staged = resolveCell(coll, base, stage, { ...ctxFor(r), upstream: () => ({ outputs: [asset.id] }) });
     expect(staged.request.prompt).toBe('add film grain');
-    expect(staged.request.negativePrompt).toBeUndefined();
     expect(staged.precedents).toEqual([{ collection: 'c', row: 'r1', column: 'm' }]);
     // A literal template that renders the same text as the row prompt shares the hash.
     const literal = resolveCell(coll, base, { ...column, prompt: 'a cat' }, ctxFor(r));
@@ -168,12 +158,12 @@ describe('resolve', () => {
     // Row inputs under a replacing column do not affect the hash.
     const edited = resolveCell(coll, { ...base, inputs: [] }, stage, { ...ctxFor(r), upstream: () => ({ outputs: [asset.id] }) });
     expect(edited.hash).toBe(staged.hash);
-    expect(renderPrompts({ ...base, negativePrompt: undefined }, { ...column, prompt: '{prompt}, woodcut' })).toEqual({ prompt: 'a cat, woodcut', negativePrompt: undefined });
+    expect(renderPrompt(base, { ...column, prompt: '{prompt}, woodcut' })).toBe('a cat, woodcut');
     expect(resolveCell(coll, { ...base, columns: ['other'] }, column, ctxFor(r)).skipped).toBe(true);
   });
 
   it('workbook resolver follows references across cells and collections and blocks on cycles', () => {
-    const r = registry([spec({ id: 'test/m', capabilities: { inputRoles: ['init'], maxInputImages: 1, negativePrompt: false, commonKeys: [], count: 1 } })]);
+    const r = registry([spec({ id: 'test/m', capabilities: { inputRoles: ['init'], maxInputImages: 1, commonKeys: [], count: 1 } })]);
     const base: Row = { ...row, id: 'r1' };
     const r2: Row = { ...row, id: 'r2', prompt: 'step 2', inputs: [{ row: 'r1', role: 'init' }], position: 1 };
     const r3: Row = { ...row, id: 'r3', prompt: 'step 3', inputs: [{ row: 'r2', role: 'init' }], position: 2 };

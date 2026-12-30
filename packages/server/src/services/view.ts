@@ -44,6 +44,11 @@ export interface CellState {
   live: boolean;
 }
 
+/** Why the cell cannot run: a source without an image, or a model that is gone. A cell that has its image misses nothing. */
+function waitingFor(resolved: ResolveResult, selection: Selection): string | undefined {
+  return resolved.blocked ?? (selection.latest ? undefined : resolved.unavailable);
+}
+
 /** One cell's view plus the resolution it was built from. */
 export function buildCellState(wb: Workbook, collection: Collection, row: Row, column: Column): CellState {
   const target: CellAddress = { collection: collection.slug, row: row.id, column: column.id };
@@ -54,14 +59,15 @@ export function buildCellState(wb: Workbook, collection: Collection, row: Row, c
   const latest = resolved.skipped ? undefined : selection.latest;
   const fallback = !current && !resolved.skipped ? wb.newestSuccess(target) : undefined;
   const shown = current ?? fallback;
-  const status = resolved.skipped ? 'skipped' : latest ? latest.status : resolved.blocked ? 'blocked' : 'missing';
+  const waiting = waitingFor(resolved, selection);
+  const status = resolved.skipped ? 'skipped' : latest ? latest.status : waiting ? 'blocked' : 'missing';
   const view: CellView = {
     row: row.id,
     column: column.id,
     address: formatCellAddress(target),
     hash: resolved.hash,
     status,
-    ...(resolved.blocked && !resolved.skipped ? { blocked: resolved.blocked } : {}),
+    ...(waiting && !resolved.skipped ? { blocked: waiting } : {}),
     ...(current ? { generation: current.id, version: current.version } : {}),
     ...(latest ? { latest: attempt(latest) } : {}),
     versions: live.length,
@@ -122,8 +128,9 @@ export function buildProgress(ctx: ServiceContext, wb: Workbook, db: DbLike, col
     const { view, resolved, selection, live } = c;
     if (resolved.skipped) continue;
     if (!selection.current) allHaveCurrent = false;
-    if (resolved.blocked) {
-      blocked.push({ cell: view.address, reason: resolved.blocked, pending: resolved.pending ?? false });
+    const waiting = waitingFor(resolved, selection);
+    if (waiting) {
+      blocked.push({ cell: view.address, reason: waiting, pending: resolved.pending ?? false });
       if (resolved.pending) running = true;
       continue;
     }

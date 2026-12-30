@@ -69,6 +69,7 @@ export function createCellService(ctx: ServiceContext, gens: GenerationService) 
     if (s.row.paused) throw conflict(`row ${addr.collection}/${addr.row} is paused`);
     if (s.resolved.skipped) throw conflict(`cell ${formatCellAddress(addr)} is skipped: row ${addr.row} does not run in column ${addr.column}`);
     if (s.resolved.blocked) throw conflict(`cell is blocked: ${s.resolved.blocked}`);
+    if (s.resolved.unavailable) throw conflict(s.resolved.unavailable);
   }
 
   function view(addr: CellAddress): CellView {
@@ -150,11 +151,12 @@ export function createCellService(ctx: ServiceContext, gens: GenerationService) 
 
     /**
      * Cancel the in-flight generation of a cell and hold its desired hash so
-     * the next pass does not recreate it (DESIGN §4.1). Queued work is
-     * cancelled at once; submitted work only when the provider confirms.
+     * the next pass does not recreate it (DESIGN §4.1). A running call is
+     * dropped; the provider may charge for it all the same. An image that is
+     * already being saved is kept.
      */
-    async cancel(addr: CellAddress): Promise<{ generation?: Generation; cursor: string }> {
-      const { active, hash } = transact(ctx, (tx, emit) => {
+    cancel(addr: CellAddress): { generation?: Generation; cursor: string } {
+      const active = transact(ctx, (tx, emit) => {
         const s = locateTx(tx, addr);
         const active = s.wb.cellGenerations(addr).find((g) => isActiveStatus(g.status));
         const hash = !s.resolved.skipped && !s.resolved.blocked ? s.resolved.hash : undefined;
@@ -163,21 +165,10 @@ export function createCellService(ctx: ServiceContext, gens: GenerationService) 
           tx.insert(cellHolds).values({ collection: addr.collection, row: addr.row, column: addr.column, requestHash: hash }).run();
           emit({ type: 'cell.updated', collection: addr.collection, row: addr.row, column: addr.column });
         }
-        return { active, hash };
+        return active;
       });
-      void hash;
       if (!active) return { cursor: ctx.bus.cursor(addr.collection) };
-      if (active.status === 'queued') {
-        gens.markCancelled(active.id, ['queued']);
-      } else if (active.providerRef) {
-        const provider = ctx.registry.providerFor(active.request.model);
-        if (provider?.cancel) {
-          const outcome = await provider.cancel(active.providerRef);
-          if (outcome === 'confirmed' && gens.markCancelled(active.id)) {
-            ctx.hooks.abortGenerations?.([active.id], 'cancelled');
-          }
-        }
-      }
+      if (gens.markCancelled(active.id)) ctx.hooks.abortGenerations?.([active.id], 'cancelled');
       const after = gens.getRow(active.id);
       return { ...(after ? { generation: toGeneration(after) } : {}), cursor: ctx.bus.cursor(addr.collection) };
     },

@@ -28,7 +28,7 @@ describe('row references (follow-up edits)', () => {
     expect(cell(v, 'r2', 'text-only').status).toBe('unsupported');
     expect(generateCalls()).toHaveLength(3);
     // The follow-up started only after the base finished.
-    const order = mockControl.calls.filter((c) => c.type === 'generate').map((c) => c.prompt);
+    const order = mockControl.calls.map((c) => c.prompt);
     expect(order.indexOf('add a hat')).toBeGreaterThan(order.indexOf('a cat'));
   });
 
@@ -118,7 +118,7 @@ describe('row references (follow-up edits)', () => {
 
   it('a queued follow-up is superseded when its base changes mid-flight', async () => {
     app = await bootApp();
-    const release = mockControl.hold('running', 'add a hat');
+    const unhold = mockControl.hold('complete', 'add a hat');
     await run(app, 'collections.create', {
       slug: 'c',
       columns: [{ model: 'mock/img2img' }],
@@ -127,7 +127,8 @@ describe('row references (follow-up edits)', () => {
     await until(() => genRows(app, 'c', 'r2').some((g) => g.status !== 'queued'), { what: 'follow-up to start' });
     const first = genRows(app, 'c', 'r2')[0]!;
     await run(app, 'rows.update', { collection: 'c', row: 'r1', prompt: 'a dog' });
-    release();
+    unhold();
+    mockControl.release();
     const v = await settle(app, 'c');
     expect(cell(v, 'r2', 'img2img').status).toBe('succeeded');
     expect(cell(v, 'r2', 'img2img').generation).not.toBe(first.id);

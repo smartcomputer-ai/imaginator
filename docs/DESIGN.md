@@ -11,7 +11,7 @@ the same mechanism.
 
 The backend keeps every live collection "filled in" by generating whatever
 cells are missing or stale. A UI and an MCP server are two clients of the same
-core API. Recalculation can submit paid, asynchronous requests: selected
+core API. Recalculation can order paid images: selected
 outputs, execution controls, and visibility into cascades are part of the
 core workflow.
 
@@ -25,7 +25,8 @@ tool signatures; those are derived from the command layer described in §6.
 
 | Layer | Choice | Why |
 |---|---|---|
-| Language | **TypeScript everywhere** (Node 22 LTS, pnpm workspaces) | One language for server, UI, and MCP. Domain types and zod schemas are shared, not duplicated. Node is async by construction, so there is no sync/async split to police, unlike Python where one blocking SDK call stalls the loop. The MCP TypeScript SDK is the reference implementation. Most provider APIs are plain REST plus polling, which is a few lines of `fetch` each. |
+| Language | **TypeScript everywhere** (Node 24 LTS, pnpm workspaces) | One language for server, UI, and MCP. Domain types and zod schemas are shared, not duplicated. Node is async by construction, so there is no sync/async split to police, unlike Python where one blocking SDK call stalls the loop. The MCP TypeScript SDK is the reference implementation. |
+| Models | **Lightspeed**, over its API (`@lightspeed-ai/sdk`) | One API and one key for the image models of every provider. Imaginator holds no provider keys and has no adapters. See §4.3. |
 | HTTP | **Hono** with zod validation | Tiny, typed, runs on Node or Bun unchanged. Same zod schemas validate HTTP bodies and MCP tool inputs. |
 | Realtime | **Server-Sent Events** | We only need server → client push; mutations go over HTTP. SSE reconnects for free and needs no extra library. |
 | Persistence | **SQLite** (better-sqlite3 + Drizzle) for metadata, **filesystem** for blobs | Single file, transactional, zero ops, survives restarts, queryable. Blobs never go in the DB. |
@@ -36,12 +37,11 @@ tool signatures; those are derived from the command layer described in §6.
 
 **Why not Python.** Python would work, and Pillow is nicer than sharp. But it
 costs a second language, duplicated types, and constant vigilance that no SDK
-does blocking I/O inside the event loop. The provider SDKs are not an argument
-either way; we are writing thin adapters over REST regardless.
+does blocking I/O inside the event loop.
 
 **Why not pure filesystem persistence.** Attractive for git-ability, but the
 reconciler (§4) needs cheap queries like "latest generation per cell", "all
-queued jobs for provider X", "which collections reference this one", and
+queued work", "which collections reference this one", and
 atomic multi-row updates. SQLite gives that with no server. We keep
 portability by adding `collection export/import` as JSON commands; a
 collection's own definitions are described by one JSON document plus its
@@ -54,9 +54,9 @@ external dependencies; it is not a self-contained workbook backup.
 imaginator/
   packages/
     core/     # domain types, zod schemas, id generation, request resolution
-              # and hashing, Provider interface. No I/O. Shared by all.
+              # and hashing, ImageBackend interface. No I/O. Shared by all.
     server/   # sqlite schema + repos, services, reconciler, runner,
-              # provider adapters, HTTP + SSE, MCP server, asset store
+              # Lightspeed and mock backends, HTTP + SSE, MCP server, asset store
     web/      # Vite React app
   data/       # runtime data, gitignored
     imaginator.db
@@ -80,7 +80,7 @@ All IDs are short, lowercase, and meant to be typed by humans and LLMs.
 | Reference | partial cell address | `r3`, `flux-pro`, `r3/flux-pro`, `neon-cats/r3/flux-pro` | A live input pointing at another cell's current output. Which parts may be omitted depends on where it is written (§3, References). |
 | Generation | random 6 chars | `q7m2kd` | One attempt to fill a cell. Also addressable as `neon-cats/r3/flux-pro#2` (2nd version of that cell). |
 | Asset | random 6 chars, also the filename stem | `k3q2m7` → `k3q2m7.png` | Uploaded or generated. Global; reusable across collections. |
-| Model | `provider/model` | `openai/gpt-image-1`, `bfl/flux-pro-1.1`, `fal/recraft-v3` | Static registry in code. |
+| Model | `provider/model` | `openai/gpt-image-2.6-flare`, `openrouter/recraft/recraft-v3` | The provider is the one in Lightspeed; the model part may contain slashes. The list comes from Lightspeed (§4.3). |
 
 Random IDs use the alphabet `23456789abcdefghjkmnpqrstuvwxyz` (no `0/o/1/l/i`).
 Six characters gives ~887M values; the insert checks for collisions anyway.
@@ -119,7 +119,7 @@ Everything below is built so that the simple reading,
 1. Rows are prompts, columns are models. A column without a recipe is a model.
 2. "Follow up" on a cell adds a row that references a source row: one
    image-edit chain per model, side by side. It passes the selected image
-   and a new instruction, not a conversation transcript or provider session.
+   and a new instruction, not a conversation transcript.
 3. "Use as input" can drop a frozen asset or a live reference into a row,
    optionally naming a column or another collection.
 4. A column recipe can replace the inputs and rewrite the prompt, which
@@ -137,7 +137,7 @@ features.
   slug: 'neon-cats',
   title: 'Neon cats',
   description?: string,
-  status: 'live' | 'paused',          // paused = no new provider submissions
+  status: 'live' | 'paused',          // paused = no new calls
   defaults: CommonSettings,          // aspect ratio, seed, ...
   columns: Column[],
   rows: Row[],
@@ -149,12 +149,11 @@ features.
 ```ts
 {
   id: 'flux-pro',
-  model: 'bfl/flux-pro-1.1',
-  settings?: ModelSettings,          // provider-specific knobs, registry defaults fill gaps
+  model: 'openrouter/black-forest-labs/flux.2-pro',
+  settings?: ModelSettings,          // model-specific knobs; what is left out, the model decides
   count: number,                     // outputs per cell; capped by the model
   position: number,
   prompt?: string,                   // template; default '{prompt}'
-  negativePrompt?: string,           // template; default '{negativePrompt}'; '' drops it
   inputs?: Input[],                  // absent = inherit the row's inputs; present = replace them
 }
 ```
@@ -164,16 +163,15 @@ capped by the model's `capabilities.count`). It lives on the column, not the
 row, because it is part of what the column *is*: a column asking for four
 samples is a different experiment from one asking for one.
 
-`prompt`, `negativePrompt`, and `inputs` are the column's **recipe**: how
-it builds a cell out of the row. All inherit the row by default, so a column
-with no recipe is simply a model. See "Column recipes" below.
+`prompt` and `inputs` are the column's **recipe**: how it builds a cell out
+of the row. Both inherit the row by default, so a column with no recipe is
+simply a model. See "Column recipes" below.
 
 ### Row
 ```ts
 {
   id: 'r3',
   prompt: string,
-  negativePrompt?: string,
   inputs: Input[],                   // frozen assets or live references
   settings?: CommonSettings,         // overrides collection defaults
   columns?: ColumnId[],              // sparse row: run only in these columns; absent = all
@@ -195,8 +193,7 @@ type Input =
 Inputs stay in order. Roles express application intent: `reference` (style
 or subject guidance), `init` (image-to-image source), `mask` (inpainting
 region). A mask's required `maskFor` is the zero-based index of its `init`
-target; other roles cannot set it. Adapters map roles to native fields
-without changing their meaning. Model validation checks role combinations
+target; other roles cannot set it. Model validation checks role combinations
 and per-role counts, mask/target compatibility, and input MIME, byte and
 dimension limits. An unsupported combination makes that cell `unsupported`
 (§4.1).
@@ -273,8 +270,8 @@ the same asset still updates the index even when the hash stays the same.
 ### Column recipes
 
 A column is a model plus a recipe for turning the row into a request. The
-recipe inherits the row by default, and it is deliberately small: two
-templates and one inherit-or-replace list.
+recipe inherits the row by default, and it is deliberately small: one
+template and one inherit-or-replace list.
 
 - **`prompt`** is a template. `{prompt}` is the row's prompt, and the default
   template is `{prompt}`. A style column might use `{prompt}, woodcut print,
@@ -282,12 +279,6 @@ templates and one inherit-or-replace list.
   description, so a film-grain stage might use `add heavy 35mm film grain,
   keep composition and subject` with no placeholder at all. Whether a
   refining column sees the row's prompt is the column's decision.
-- **`negativePrompt`** is a template with the same rules. `{negativePrompt}`
-  is the row's negative prompt and the default. A stage sets it to the empty
-  string to drop it. This matters more than it looks: a negative prompt is
-  never silently dropped, so a base row's "no text, no watermark" would turn
-  every stage cell whose model takes no negative prompt into `unsupported`.
-  The stage says it does not want one, in one field, with no null semantics.
 - **`inputs`**, when absent, inherits the row's inputs unchanged. When
   present, it replaces them wholesale with the list as authored: column
   references, absolute references, and frozen assets, indexed as written.
@@ -348,9 +339,10 @@ Two disjoint vocabularies:
   **row**; collection defaults fill gaps. Resolution: `collection.defaults`
   ← `row.settings`. Every column of a row, stage or not, receives the same
   effective common settings, subject to what its model honors.
-- **ModelSettings** (`quality`, `style`, `guidance`, `steps`, ...):
-  provider-specific knobs declared by the model's zod schema. Owned by the
-  **column**; the model's registry defaults fill gaps. Rows cannot set them.
+- **ModelSettings** (`quality`, `resolution`, `background`, ...):
+  model-specific knobs, described by the options schema that Lightspeed gives
+  for the model. Owned by the **column**; what is left out, the model decides.
+  Rows cannot set them.
 
 The split is what keeps columns comparable: every cell in a column runs the
 same model configuration and the same recipe, and a row can vary what goes
@@ -408,8 +400,7 @@ selects an image within that generation. Pins live on the source and preserve
 per-column references without editing every consumer.
 
 **Pause controls execution.** Pausing a row or collection prevents new
-provider submissions there and cancels its queued work. Already submitted
-work may finish; its successful output can still become current. A valid
+calls there and cancels its queued work. A running call finishes; its successful output can still become current. A valid
 current output remains usable by live dependents, including those in another
 collection. If edits made while paused have no matching success, dependents
 block on the missing result. Resume schedules only the work still needed.
@@ -438,26 +429,24 @@ and it is how a follow-up meant only for one model runs only there.
   version: 2,                        // ordinal within the cell
   requestHash: 'sha256…',            // hash of the cell's *content*, see §4.1
   request: ResolvedRequest,          // full snapshot; inspectable and reusable later
-  status: 'queued' | 'submitting' | 'running' | 'downloading'
+  status: 'queued' | 'running' | 'saving'
         | 'succeeded' | 'failed' | 'cancelled' | 'unsupported' | 'needs_attention',
-  providerRef?: ProviderRef,         // durable adapter handle, persisted before monitoring
-  pendingOutputs?: PendingOutput[], // remote URLs or staged files; never inline bytes
+  staged?: StagedOutput[],           // files in data/tmp while `saving`
   outputs: AssetId[],
   error?: { message, code?, retryable },   // also carries the `unsupported` reason
   attempt: number,
   forced: boolean,                   // true = user asked for "another one"
   timing: { queuedAt, startedAt?, finishedAt? },
   cost?: number,
-  providerMeta?: unknown             // raw response bits worth keeping
+  details?: JsonValue                // usage and blobs, for debugging
 }
 ```
 
 `ResolvedRequest` records the resolved application request: model, the
-rendered prompt, negative prompt, input asset IDs with roles and mask targets
-(references already resolved), count, settings with registry defaults filled
-in, the keys that were dropped as unsupported, and the registry version that
-did the resolving. Adapters construct native wire requests from this
-snapshot. It preserves what was asked without consulting the current row; it
+rendered prompt, input asset IDs with roles and mask targets (references
+already resolved), count, settings, and the keys that were dropped because the
+model does not honor them. The backend builds its call from this snapshot. It
+preserves what was asked without consulting the current row; it
 does not guarantee identical images on rerun. The request snapshot is
 immutable, so an old version of a follow-up always shows the exact base it
 was made from. `requestHash` is *not* its hash; see §4.1 for why.
@@ -493,27 +482,24 @@ Resolution also runs for paused rows and collections so their existing
 outputs can be read. Only live collections and non-paused rows may submit
 new work.
 
-**The hash covers what the cell asks for, not what the provider receives.**
+**The hash covers what the cell asks for, not what the model receives.**
 `content()` is:
 
 - the column's model ID, its `settings` as written, and its `count`;
-- the rendered prompt and the rendered negative prompt;
+- the rendered prompt;
 - the ordered inputs after the column recipe is applied (the row's list,
   or the column's replacement list), with roles and mask targets, where
   every reference is replaced by the asset ID of the source cell's current
   output;
-- the row's common settings after applying collection defaults, with keys
-  the model does not honor removed.
+- the row's common settings after applying collection defaults, as written.
 
-Registry defaults, dropped-key records, the registry version, and anything
-else `resolve()` adds on the way to the provider are **not** hashed. They
-are recorded in the generation's `request` snapshot instead. The distinction
-is what makes the identity stable: upgrading the server or changing a
-model's default `steps` must never invalidate every cell. User edits that
-change effective content do change the hash; edits a recipe does not use
-(a row's inputs under a replacing column, a row's prompt under a literal
-template) do not. Removing unhonored keys before hashing means changing a
-seed on a model that ignores seeds also leaves its hash unchanged.
+Nothing that comes from the model list is hashed: not whether the model
+honors a setting, not its limits, not its name or price. The list belongs to
+Lightspeed and can change at any time, and such a change must never order and
+pay for images again. The price of that rule is small: setting a seed also
+reruns the columns whose model ignores seeds. User edits that change content
+do change the hash; edits a recipe does not use (a row's inputs under a
+replacing column, a row's prompt under a literal template) do not.
 
 Templates and references are hashed by what they *resolve to*, never as
 written. A template that renders to the same text as a literal prompt, and a
@@ -543,6 +529,8 @@ failed without a matching success. A missing output index or asset also
 blocks with a specific reason. Pausing a source alone does not block its
 valid current output; pausing one that needs work prevents that missing
 output from becoming available automatically.
+
+A cell whose model is not in the registry waits the same way (§4.3).
 
 A blocked cell has no desired generation, so nothing is inserted. Its
 display may still show a stale historical image alongside the blocked reason
@@ -593,14 +581,11 @@ Consequences:
   reuse their old results when the same asset choices return. Reverting a
   four-hop chain can cost zero generations; the hash alone cannot restore
   a different historical sample selection.
-- Set a seed on a model that ignores seeds → no new generation, since the
-  key is removed before hashing.
 - Pause, edit ten things, resume → one wave for the final desired content
   in the paused scope. Live consumers elsewhere can still react to changes
   that resolve to existing successes; pause those consumers to hold them too.
 - Restart → reconcile picks up where it left off.
-- Provider changes (API keys, concurrency, even model default settings in
-  the registry) are *not* part of the hash, so they never trigger
+- A changed model list, provider, or key in Lightspeed never triggers
   regeneration. Only the collection's own content does.
 - Regenerate a cell that other cells reference → a successful new sample
   becomes current (unless the cell is pinned), so dependents get new content
@@ -612,43 +597,34 @@ Consequences:
 - Pin a version → dependents recalculate against it once; further
   regenerates of the pinned cell change nothing downstream.
 - Edit a column's template → only that column and what depends on it rerun.
-- Pause a row → it stops submitting work; valid outputs remain usable.
+- Pause a row → it starts no new work; valid outputs remain usable.
 - A regenerate fails → the error is visible, the previous matching success
   remains current, and its working downstream chain remains available.
 
 **Failed generations do not self-heal.** A `failed`, `unsupported`, or
 `needs_attention` generation counts as satisfying the cell until someone
 runs `cell retry`; otherwise a broken prompt would burn money forever.
-Transient errors (429, 5xx, network) on *safe-to-repeat* calls (polls,
-downloads, uploads) retry with backoff up to a small cap inside the runner
-before the generation is marked failed. Submission is repeated only when the
-provider accepts an idempotency key; a submission that times out without one
-becomes `needs_attention`, because it may have been accepted and charged.
+What is tried again before that, and when a call becomes `needs_attention`
+because it may have been charged, is in §4.2.
 
 **Unsupported combinations make no request.** `resolve()` checks the
 expanded request against the column model's capabilities and pure validator:
-input constraints, negative prompt, sizes and aspect ratios, and the
+input constraints, sizes and aspect ratios, and the
 column's `count` against the model's maximum. An incompatible pair gets a
 generation in status `unsupported` with a specific reason in `error`, and no
-provider call. Other columns in the same row still run. Input images are
+call is made. What Lightspeed does not describe (a model that only edits, a
+lower limit of input images) is refused by the provider, and its message is
+shown on the failed cell. Other columns in the same row still run. Input images are
 never silently dropped and a setting the model cannot honor is never
 approximated. An edit that changes effective content changes the hash, so
 the check runs again for that request. Retry can explicitly recheck an
-unsupported attempt after a capability or adapter change.
+unsupported attempt after a model's capabilities changed.
 
-**Superseded work is cancelled.** When a cell's hash changes, its inputs
-become unavailable, or the cell is skipped while old work is in flight:
-- `queued`, not yet submitted: marked `cancelled` at once.
-- Submitted: call `cancel()` when a handle and that method are available,
-  while keeping the result receiver alive. Only `confirmed` marks the
-  generation `cancelled`; `pending`, `unsupported`, or no cancellation
-  support means monitoring continues. If completion wins the race, store
-  the output as `succeeded`. Abort a receiver only after confirmed
-  cancellation or when a persisted handle and `resume()` allow monitoring
-  to restart with a fresh signal. Never abort a non-resumable
-  response/stream just because it is superseded. A local abort is not
-  remote cancellation; completed superseded work remains history, not the
-  current cell.
+**Superseded work.** When a cell's hash changes, its inputs become
+unavailable, or the cell is skipped or paused while old work exists:
+- `queued`: marked `cancelled` at once.
+- `running`: finishes. The call is paid for already, so the image is stored
+  as `succeeded` and stays in the cell's history without becoming current.
 
 **"Give me another one"**: `cell regenerate` inserts a new generation with
 the same hash and `forced: true`. Useful for non-deterministic models.
@@ -662,8 +638,9 @@ only when the selected input assets change.
 
 An explicit `cell cancel` also records an execution hold for that cell's
 desired hash, so cancellation-triggered reconciliation cannot immediately
-recreate the cancelled work. Queued attempts for that hash are cancelled;
-submitted attempts follow the remote cancellation rules above.
+recreate the cancelled work. A queued attempt never runs; a running call is
+dropped, though the provider may still charge for it; an image that is already
+being saved is kept.
 Regenerate/retry or a different concrete desired hash clears the hold;
 pause/resume alone does not. Cancellation for supersession or pause does not
 create this user hold. A matching successful output, if
@@ -682,7 +659,7 @@ The preview uses the effective graph and current state. Unknown future
 output assets mean it describes potential work, not an exact run count or
 price; caches and controls can reduce it, and concurrent edits can change it.
 A downstream pin is not automatically a stopping point: changed inputs can
-make its hash no longer match. Provider concurrency limits bound simultaneous
+make its hash no longer match. The concurrency limit bounds simultaneous
 work, not total cost. Price estimates and hard budgets can follow later.
 
 ### 4.2 The runner
@@ -691,151 +668,135 @@ A single in-process loop, one per server:
 
 ```
 loop:
-  pick queued generations, oldest first, where
-    provider slots available (per-provider semaphore) and
-    global slots available (global semaphore)
-  for each: service revalidates eligibility, then marks submitting in the same transaction
+  pick queued generations, oldest first, while slots are free
+    and the model is in the registry
+  for each: service revalidates eligibility, then marks running in the same transaction
             spawn `execute(generation)` (not awaited)
   await "something changed" (new queued row, slot released), then loop
 ```
 
-`execute` resolves input assets to bytes, calls the provider adapter, stores
-outputs as assets, updates the generation, and emits events. It never blocks
-the loop; every provider wait is an `await` on `fetch` or `setTimeout`. With
-a few dozen in-flight generations the process is idle almost all the time,
-since the real work happens at the provider. The runner knows nothing about
-references: by the time a generation is queued, its inputs are asset IDs.
-The service that claims queued work checks that the request is still desired,
-its inputs are usable, and its scope is live and not held. This prevents a
-debounced invalidation or pause from letting obsolete queued work submit.
-Once marked submitting, remote cancellation follows the lifecycle rules.
+`execute` makes one call to the backend, puts the images on disk, turns them
+into assets, updates the generation, and emits events. It never blocks the
+loop; every wait is an `await`. The runner knows nothing about references: by
+the time a generation is queued, its inputs are asset IDs. The service that
+claims queued work checks that the request is still desired, its inputs are
+usable, and its scope is live and not held. This prevents a debounced
+invalidation or pause from letting obsolete queued work run.
 
-Concurrency limits live in config: a global cap and a per-provider cap
-(OpenAI might allow 5, a small provider 2). The `models` registry can give a
-per-model default.
+One limit, `IMAGINATOR_CONCURRENCY`, says how many images are made at the same
+time.
 
 **Lifecycle.** A generation moves through persisted phases:
 
 ```
-queued → submitting → [running, when a job handle exists] → downloading → succeeded
+queued → running → saving → succeeded
 ```
 
-`submitting` is written before the provider call. If a job handle is
-returned, await `ctx.setProviderRef` to commit it and `running` atomically
-before any monitoring. Calls without a handle remain `submitting` until
-outputs arrive. Stage inline outputs to durable files first; then commit
-`downloading` with `pendingOutputs` containing URLs or staged paths, before
-downloading remote outputs. A crash before that commit remains ambiguous,
-not safe to resubmit.
+`running` is written before the call. The finished images go to `data/tmp`
+first; then `saving` is committed together with their paths and the cost, and
+only then do they become assets.
 
-**Durability.** The `generations` table is the queue. There is no
-exactly-once guarantee across a local database and a paid remote API, so
-recovery is decided by *where* the process died, and an ambiguous case is
-surfaced rather than repeated. On boot, after the reconciler has cancelled
-stale queued work:
+**Failures.** The backend says what a failure means:
+
+| Kind | What happens |
+|---|---|
+| `failed` | `failed`, with the provider's own message. Tried again, up to three times in all, only when the backend says that this can help (a full queue). Lightspeed has already repeated everything else that was worth repeating. |
+| `ambiguous` | `needs_attention`: the connection was lost during the call, so the image may have been made and charged. Never ordered again on its own. |
+| `unreachable` | Nothing was sent. The generation goes back to `queued`, and the runner waits ten seconds before it claims anything. |
+
+**Restart.** The `generations` table is the queue. On boot, after the
+reconciler has cancelled stale queued work:
 
 | Persisted state | Recovery |
 |---|---|
 | `queued` | Picked up normally. |
-| `submitting`, no `providerRef` | `needs_attention`. The request may have been accepted and charged; it is never resubmitted automatically. |
-| `running` with `providerRef`, adapter has `resume()` | `resume()` monitors the same job. `generate()` is never called again for it. |
-| `running` with `providerRef`, no `resume()` | `needs_attention`, handle kept for inspection. |
-| `downloading` | Reuse staged files or fetch `pendingOutputs` URLs; never regenerate. Missing files or expired URLs become `failed` with a retrieval error. |
+| `running` | `needs_attention`. The call died with the process, and it may have been charged. |
+| `saving` | The staged files become assets. The model is not called again. A missing file makes it `failed`. |
 
-A `needs_attention` generation holds no runner slot and prevents automatic
-retry until `cell retry` inserts a fresh attempt. A prior matching success
-can still be current and usable. The UI shows the ambiguous attempt
-distinctly from `failed`.
+A call takes at most five minutes, so there are no jobs to pick up again after
+a restart. A `needs_attention` generation holds no runner slot and prevents an
+automatic retry until `cell retry` inserts a fresh attempt. A prior matching
+success can still be current and usable. The UI shows it distinctly from
+`failed`.
 
-This is "durable enough" for a single-user tool without a separate queue
-service. If we ever need multiple processes, the loop becomes
-`UPDATE … WHERE status='queued' … RETURNING` with a lease column; the rest
-is unchanged.
+### 4.3 The backend
 
-### 4.3 Provider adapters
-
-Each provider is a module implementing one small interface. No abstraction
-library; we own it.
+Imaginator has no provider adapters and holds no provider keys. Models and
+images come from one place behind a small interface:
 
 ```ts
-type ProviderRef = { version: number; model: string; data: JsonObject };
-
-interface Provider {
-  id: string;                          // 'openai', 'bfl', 'fal', 'google', 'replicate', 'mock'
-  models: ModelSpec[];
+interface ImageBackend {
+  name: string;
+  models(): Promise<{ models: ModelSpec[]; problem?: string }>;
   generate(req: ResolvedRequest, ctx: GenerateContext): Promise<GenerateResult>;
-  resume?(providerRef: ProviderRef, ctx: GenerateContext): Promise<GenerateResult>;
-  cancel?(providerRef: ProviderRef): Promise<'confirmed' | 'pending' | 'unsupported'>;
 }
 
 interface ModelSpec {
-  id: string;                          // 'bfl/flux-pro-1.1'
+  id: string;                          // 'openrouter/recraft/recraft-v3'
   name: string;
   kind: 'image' | 'video';
   capabilities: {
-    inputRoles: string[];              // [] = text-only; e.g. ['reference'], ['init', 'mask']
+    inputRoles: string[];              // [] = text-only
     maxInputImages: number;
-    negativePrompt: boolean;
     commonKeys: (keyof CommonSettings)[];
     count: number;                     // max per request
-    aspectRatios?: string[];           // or sizes
+    aspectRatios?: string[];
     sizes?: string[];
     outputFormats?: string[];
   };
-  validateRequest(req: ResolvedRequest, inputs: Asset[]): string[]; // pure; ordered metadata, errors
   settings: ZodObject;                 // model-specific keys, drives UI forms + validation
-  concurrency?: number;
+  validateRequest?(req: ResolvedRequest, inputs: Asset[]): string[];
+  description?: string;
+  pricing?: string;
+  notRecommended?: string;             // why pickers should not suggest it
 }
 
 interface GenerateContext {
-  signal: AbortSignal;
-  asset(id: AssetId): Promise<{ bytes: Buffer; mime: string; path: string }>;
-  setProviderRef(ref: ProviderRef): Promise<void>; // commit handle + running before monitoring
-  sleep(ms: number): Promise<void>;             // abortable
-  log(msg: string): void;
+  signal: AbortSignal;                 // cancelled, or the server stops
+  asset(id: AssetId): Promise<{ bytes: Uint8Array; mime: string }>;
 }
 
-type RemoteOutput = { url: string; mime?: string; meta?: unknown };
-type OutputDescriptor = RemoteOutput | { bytes: Buffer; mime: string; meta?: unknown };
-type PendingOutput = RemoteOutput | { stagedPath: string; mime: string; meta?: unknown };
-
 interface GenerateResult {
-  outputs: OutputDescriptor[];
-  cost?: number;
-  providerMeta?: unknown;
+  images: { bytes: Uint8Array; mime: string }[];
+  cost?: number;                       // USD
+  details?: JsonValue;                 // shown on the generation for debugging
 }
 ```
 
-`ProviderRef` is versioned, adapter-owned JSON containing everything needed
-after restart: model/endpoint, job ID, and returned polling/result/cancel
-URLs as applicable. It contains no API keys. Polling is the v1 baseline;
-adapters may use provider SSE internally without changing this interface.
+**Lightspeed** (`src/backend/lightspeed.ts`) is the real one. It uses the
+model API of one universe:
 
-Adapters return descriptors, not stored assets; the runner owns persistence.
-Input images go the other way: a remote provider cannot fetch a localhost
-URL, so adapters read bytes via `ctx.asset()` and upload them or use the
-provider's attachment mechanism. Temporary provider upload handles are
-execution metadata, not part of the request snapshot.
+- `GET …/models?operation=image` lists the image models, `GET …/models/details`
+  gives the JSON Schema of the options each one takes. Options that rows own
+  (`aspect_ratio`, `size`, `seed`, `output_format`) and `count` become
+  capabilities; the rest become the column's settings. A model ID is
+  `<Lightspeed provider>/<model>`.
+- Input images are uploaded as blobs, `POST …/models/call` answers with the
+  finished images as blobs, and these are downloaded right away: Lightspeed
+  removes unused blobs after some days, Imaginator keeps its assets forever.
+- The cost is what the provider reported, else tokens × list price, else
+  unknown.
+- A model that takes sizes and no ratios gets a size of about one megapixel
+  for the row's `aspectRatio`. A model that cannot choose the file type gets
+  its image converted.
 
-Adapters that poll do so with `ctx.sleep` and honor `signal`. A shared
-`http.ts` helper gives timeout handling and retry-with-backoff on 429/5xx,
-**but only for calls the adapter marks as safe to repeat**: polls, downloads,
-input uploads. The submission POST is never retried by the helper. An
-adapter opts a submission into retry only when it passes a provider
-idempotency key and knows the provider honors it; otherwise a failed or
-timed-out submission is classified by the adapter as *definitely not
-accepted* (retryable by the runner within its budget) or *ambiguous*
-(becomes `needs_attention`, §4.2). SDK-level automatic retries are disabled
-unless their safety is known. Aggregators (fal, Replicate) are one adapter
-each with many models in their registry; that is how we get Recraft,
-Ideogram, and friends cheaply.
+Retries, timeouts, provider keys, and the differences between the providers'
+APIs are Lightspeed's job. What Imaginator needs and Lightspeed lacks is
+added there, not here.
 
-A **`mock` provider** ships from day one: it renders the prompt onto a
-colored image with sharp after a random delay and occasionally fails on
-purpose. In tests it is controllable: a test can hold a generation open,
-complete generations out of order, fail one, or crash the process between
-phases. The whole UI and engine can be developed and tested without spending
-a cent.
+**The model list changes while the server runs.** `ModelLoader` reads it on
+boot and every ten minutes, and every 15 seconds while something is wrong.
+The last list stays when Lightspeed cannot be reached; `models.list` then says
+why in `problem`, and the web app shows it on every page. A cell whose model
+is not in the list **waits**: nothing is inserted, the reason is shown, and
+its earlier images stay valid. A changed list starts a pass over all
+collections.
+
+**The mock** (`src/backend/mock.ts`) is used when no Lightspeed address is
+set. It renders the prompt onto a colored image with sharp after a short delay
+and can fail on purpose. In tests it is controllable: a test can hold a call
+open, complete calls out of order, or fail one. The whole UI and engine can be
+developed and tested without spending a cent.
 
 ### 4.4 Assets
 
@@ -910,8 +871,8 @@ Consumers:
 
 Local `queued` and `inFlight` counts remain useful diagnostics, but they
 cannot establish that a collection is settled. A collection may have no local jobs while an
-upstream collection generates its inputs. Conversely, a superseded remote
-attempt may still be monitored without being able to change the desired
+upstream collection generates its inputs. Conversely, a superseded call may
+still be running without being able to change the desired
 results.
 
 `progress` is computed for the collection's included cells and the upstream
@@ -1075,11 +1036,11 @@ The features layer so the basics stay untouched. Rows are prompts and
 columns are models; nothing else is visible until asked for. "Follow up" on
 a cell is the first reference anyone meets. "Use as input" is where absolute
 and cross-collection references appear, next to the frozen asset. The
-column editor keeps the recipe in a collapsed section showing `{prompt}`,
-`{negativePrompt}`, and "inputs: inherited from the row". Switching inputs
+column editor keeps the recipe in a collapsed section showing `{prompt}`
+and "inputs: inherited from the row". Switching inputs
 to a list and adding a column reference makes a stage. Ordinary comparison
 columns keep the simple editor. Pause
-is labeled as stopping new submissions, and a pin as holding the selected
+is labeled as stopping new calls, and a pin as holding the selected
 output, so those controls do not imply the same effect.
 
 Editing commits on blur/enter, not per keystroke, so a reconcile pass happens
@@ -1090,9 +1051,10 @@ on SSE events.
 
 ## 8. Configuration
 
-`imaginator.config.ts` (or env): data directory, port, global concurrency,
-per-provider `{ apiKey, concurrency }`. A provider is enabled when its key is
-present. The model registry is code; adding a model is adding a `ModelSpec`.
+Env or `.env`: data directory, port, concurrency, and where Lightspeed is
+(`LIGHTSPEED_API_URL`, `LIGHTSPEED_UNIVERSE`, `LIGHTSPEED_API_TOKEN`). Without
+an address, or with `IMAGINATOR_MOCK=1`, the mock models are used. Providers
+and models are set up in Lightspeed.
 
 Auth is optional and transport-level, not a domain concept: `AUTH_ENABLED=1`
 requires a password login for the web (stateless HMAC session cookie) and a
@@ -1105,13 +1067,11 @@ tool is single-user on localhost.
 
 ## 9. What is deliberately left for later
 
-- Provider webhooks and live progress/preview UI. Later, add separate
-  optional status, numeric progress, and preview callbacks to
-  `GenerateContext`; queue status is not an image preview, and previews are
-  not final outputs.
+- Live progress and previews during a call.
+- Sign-in through Lightspeed instead of the shared password (§8).
 - Video: `Asset.kind` and `ModelSpec.kind` reserve the distinction. Video
   still needs request capabilities, duration/frame metadata, input
-  validation, adapters, storage limits, and playback.
+  validation, a video operation in Lightspeed, storage limits, and playback.
 - Cost estimates, accounting beyond the per-generation number, and hard
   execution budgets. Dependency footprints and sampling controls ship with
   references rather than waiting for accurate pricing.
@@ -1130,8 +1090,7 @@ tool is single-user on localhost.
   outputs, references into prompt fields, conversion/validation rules, and
   request hashing for those values. The current image-input reference model
   does not provide it merely by adding an asset kind and renderer.
-- Native conversational generation: retaining message history or provider
-  session state requires an explicit context model and immutable context
+- Native conversational generation: retaining message history requires an explicit context model and immutable context
   snapshots. Image-edit chains do not promise that behavior.
 - Self-contained workbook export/import, including dependency closure,
   generation history, selected versions, and asset files. The initial
@@ -1144,25 +1103,26 @@ tool is single-user on localhost.
 
 ## 10. Build order
 
-1. `core`: types, schemas, IDs, `resolve()` + `hash()`, Provider interface.
+1. `core`: types, schemas, IDs, `resolve()` + `hash()`, ImageBackend interface.
 2. `server`: SQLite schema, asset store, services + event bus, reconciler,
-   runner, `mock` provider, HTTP + SSE. At this point `curl` can drive the
+   runner, mock backend, HTTP + SSE. At this point `curl` can drive the
    whole thing.
-3. `web`: collections list and grid against the mock provider.
-4. Real providers, one at a time: OpenAI, BFL, fal, Google, Replicate.
+3. `web`: collections list and grid against the mock.
+4. Lightspeed as the backend for real models. (It replaced adapters for
+   OpenAI and fal.)
 5. MCP transport over the same command registry.
 6. Same-column row references (`r3` on a row), blocked cells, and the
    reconciler pass on succeeded generations.
 7. **Selection and execution contracts, pins, and sparse rows.** Separate
    latest attempt, current success, and display fallback; specify pause and
-   explicit cancellation holds; revalidate queued submissions. Add pin/unpin
+   explicit cancellation holds; revalidate queued work. Add pin/unpin
    with hash-scoped applicability, atomic hold-current sampling, `row.columns`,
    and skipped cells. Cover every relevant transition in local invalidation,
    expose dependency-aware progress, and ship cascade previews and controls
    for the existing same-column chains.
 8. **Same-collection recipes and references.** Column anchors on row
-   references, partial-address parsing, and column recipes: prompt and
-   negative-prompt templates, inherit-or-replace inputs. Maintain the
+   references, partial-address parsing, and column recipes: prompt
+   template, inherit-or-replace inputs. Maintain the
    reference index and effective cell graph, validate cycles and deletion,
    and extend impact previews to stages. Add the recipe editor, stage
    markers, and precedent/dependent links.
@@ -1174,24 +1134,24 @@ tool is single-user on localhost.
 
 All nine steps are implemented and covered by the verification cases below
 (`packages/server/test/followups.test.ts` and `references.test.ts` for steps
-6 to 9). The `mock/edit` model (init and reference inputs, no negative
-prompt) stands in for instruction-driven editors in tests.
+6 to 9). The `mock/edit` model (init and reference inputs) stands in for instruction-driven editors in tests.
 
 **Verification.** The cases worth a test each, run against a temporary
-SQLite file and the controllable mock provider:
+SQLite file and the controllable mock, plus a small fake of Lightspeed's HTTP
+API for the real backend (`packages/server/test/lightspeed.test.ts`):
 
 - Engine basics: duplicate commands; row-only and column-only invalidation;
   pause, edit several things, resume; out-of-order completions; edits during
-  active runs; partial row failure; cancellation races including completion
-  beating a `pending` cancel; crash between `submitting` and `providerRef`;
-  restart during polling; restart during download; frozen inputs surviving
+  active runs; partial row failure; cancelling a queued, a running and a
+  saving attempt; restart during a call; restart while saving; frozen inputs surviving
   regeneration of their source cell; SSE reconnect after missed events;
-  revert after regenerate finds the old hash with no new run; registry
-  default change causes no new runs; `wait` on a cursor taken before an edit
-  returns only after the reconcile pass; ambiguous submission timeout lands
-  in `needs_attention` and is never resubmitted; superseding a non-resumable
-  stream preserves its result; staged inline outputs survive restart;
-  invalid input/mask combinations make no provider call.
+  revert after regenerate finds the old hash with no new run; a
+  changed model list causes no new runs, and a missing model makes its cells
+  wait; `wait` on a cursor taken before an edit
+  returns only after the reconcile pass; a connection lost during a call
+  lands in `needs_attention` and is never ordered again; an unreachable
+  backend leaves work queued; superseding a running call preserves its
+  result; invalid input/mask combinations make no call.
 - References: a follow-up row runs after its base on the base output of the
   same column; regenerating a base cascades down its column only; a
   follow-up is blocked while its base has no usable success and fills once
@@ -1218,9 +1178,9 @@ SQLite file and the controllable mock provider:
 - Execution controls: pausing an already successful source preserves usable
   outputs; editing it while paused blocks dependents only when no matching
   success exists; pausing consumers stops their queued work while the source
-  remains live; submitted work can finish after pause; explicit cancellation
+  remains live; a running call can finish after pause; explicit cancellation
   is not automatically recreated on invalidation or restart; retry releases
-  the cancellation hold; a queued claim cannot submit after a pause, skip,
+  the cancellation hold; a queued claim cannot run after a pause, skip,
   hold, or upstream edit made before its claim transaction.
 - Invalidation and waiting: an A → B → C revert across collections restores
   cached results without any new success events; pause/resume, pin/unpin,
@@ -1234,16 +1194,14 @@ SQLite file and the controllable mock provider:
   closure reports settled with empty attention lists and `allSucceeded`;
   sampling a pinned source keeps its own collection running without keeping
   an external consumer running; a timeout during reconciliation never
-  reports settled; unrelated or superseded remote work does not delay
+  reports settled; unrelated or superseded work does not delay
   settlement.
 - Recipes: a stage column runs after its source column in the same row and
   ignores the row's inputs; a follow-up row under a stage column re-applies
   the stage to the edited base; a template and a literal that render the
   same text share a hash; editing a template reruns only that column and
   its dependents; a replacing column ignores row input edits (no rerun)
-  while an inheriting column reruns; an empty negative-prompt template keeps
-  a stage supported on a model without negative prompts while the row's
-  negative prompt still reaches the base column; a column-authored list is
+  while an inheriting column reruns; a column-authored list is
   validated as written, mask targets included; adding a column or changing
   a sparse row/recipe cannot introduce a cycle through previously inactive
   references.
@@ -1251,4 +1209,4 @@ SQLite file and the controllable mock provider:
   affected collections and paused scopes are shown; source hold-current
   sampling has no selection cascade; a dependent pin invalidated by changed
   inputs is not mistaken for a propagation barrier; previews make no writes
-  or provider calls and label unknown output effects as potential work.
+  or model calls and label unknown output effects as potential work.
