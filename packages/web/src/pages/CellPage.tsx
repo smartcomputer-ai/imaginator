@@ -1,6 +1,7 @@
+import { assetThumbUrl, assetUrl } from '@/lib/urls';
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
-import { assetThumbUrl, assetUrl, INPUT_ROLES, type CellView, type Generation, type Input, type InputRole } from '@imaginator/core';
+import { INPUT_ROLES, type CellView, type Generation, type Input, type InputRole } from '@imaginator/core';
 import { ArrowLeft, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, CornerDownRight, Download, ExternalLink, Hand, ImagePlus, Images, Pin, PinOff, X } from 'lucide-react';
 import { useEvents } from '@/api/events';
 import { useApi, useCell, useCollection, useCollections, useCommand, useGeneration, useImpact } from '@/api/queries';

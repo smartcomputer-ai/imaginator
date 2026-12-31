@@ -12,7 +12,8 @@ import { Reconciler } from './engine/reconciler.js';
 import { Runner } from './engine/runner.js';
 import { EventBus } from './events/bus.js';
 import { createHttpApp, type HttpApp } from './http/app.js';
-import { createMcpHttp, type McpHttp } from './mcp/http.js';
+import type { McpHttp } from './mcp/http.js';
+import type { McpDeps } from './mcp/server.js';
 import { createServices, type EngineHooks, type Services } from './services/index.js';
 
 /** Reported to MCP clients. */
@@ -29,7 +30,7 @@ export interface App {
   reconciler: Reconciler;
   store: AssetStore;
   http: HttpApp;
-  mcp: McpHttp;
+  mcp?: McpHttp;
   /** Boot: models → a pass over every collection → tmp sweep → runner recovery + loop. */
   start(): Promise<void>;
   /** Listen on the configured (or given) port; returns the base URL. */
@@ -41,6 +42,22 @@ export interface App {
 export interface AppDeps {
   /** Instead of the one that the config names (tests). */
   backend?: ImageBackend;
+}
+
+/** Share one transport across concurrent first requests without loading the SDK at boot. */
+function lazyMcp(deps: McpDeps): McpHttp {
+  let loading: Promise<McpHttp> | undefined;
+  let transport: McpHttp | undefined;
+  return {
+    async handle(req) {
+      loading ??= import('./mcp/http.js').then(({ createMcpHttp }) => (transport = createMcpHttp(deps)));
+      return (await loading).handle(req);
+    },
+    sessionCount: () => transport?.sessionCount() ?? 0,
+    async closeAll() {
+      await (await loading)?.closeAll();
+    },
+  };
 }
 
 export function createApp(overrides: ConfigOverrides = {}, deps: AppDeps = {}): App {
@@ -61,7 +78,9 @@ export function createApp(overrides: ConfigOverrides = {}, deps: AppDeps = {}): 
   hooks.reconcilePending = (slug) => reconciler.isPending(slug);
   const commands = createCommandRegistry(services, registry, models);
   let baseUrl: string | undefined;
-  const mcp = createMcpHttp({ commands, services, store, bus, version: SERVER_VERSION, baseUrl: () => baseUrl, log: config.log });
+  const mcp = config.mcpEnabled
+    ? lazyMcp({ commands, services, store, bus, version: SERVER_VERSION, baseUrl: () => baseUrl, log: config.log })
+    : undefined;
   const http = createHttpApp({ commands, services, bus, store, mcp, webDist: path.join(REPO_ROOT, 'packages', 'web', 'dist'), auth: config.auth, log: config.log });
 
   let server: ServerType | undefined;
@@ -108,7 +127,7 @@ export function createApp(overrides: ConfigOverrides = {}, deps: AppDeps = {}): 
       models.stop();
       await runner.stop();
       await reconciler.stop();
-      await mcp.closeAll();
+      await mcp?.closeAll();
       http.closeStreams();
       if (server) {
         await new Promise<void>((resolve) => server!.close(() => resolve()));

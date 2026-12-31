@@ -85,7 +85,7 @@ export function createHttpApp(deps: HttpDeps): HttpApp {
   if (auth) {
     app.use('*', async (c, next) => {
       const { pathname } = new URL(c.req.url);
-      const guarded = pathname.startsWith('/api/') || pathname === '/api' || pathname.startsWith('/assets/') || pathname === '/mcp';
+      const guarded = pathname.startsWith('/api/') || pathname === '/api' || pathname.startsWith('/assets/') || (deps.mcp && pathname === '/mcp');
       const open = pathname === '/api/health' || pathname.startsWith('/api/auth/') || c.req.method === 'OPTIONS';
       if (!guarded || open) return next();
       const principal = auth.authenticate(c.req.raw);
@@ -153,7 +153,7 @@ export function createHttpApp(deps: HttpDeps): HttpApp {
     return c.json({
       commands,
       auth: auth
-        ? 'enabled: send `Authorization: Bearer <AUTH_API_KEY>` (MCP, scripts) or log in with POST /api/auth/login { password } for a session cookie (web)'
+        ? 'enabled: send `Authorization: Bearer <AUTH_API_KEY>` or log in with POST /api/auth/login { password } for a session cookie (web)'
         : 'disabled',
       other: {
         'GET /api/health': 'liveness + bootId',
@@ -161,7 +161,7 @@ export function createHttpApp(deps: HttpDeps): HttpApp {
         'POST /api/auth/login { password }': 'sets the session cookie (authenticated mode)',
         'POST /api/auth/logout': 'clears the session cookie',
         'GET /api/events?collection=<slug>': 'server-sent events: hello, then ImaginatorEvent per line',
-        'POST|GET|DELETE /mcp': 'MCP over Streamable HTTP (tools, resources, prompts)',
+        ...(deps.mcp ? { 'POST|GET|DELETE /mcp': 'MCP over Streamable HTTP (tools, resources, prompts)' } : {}),
         'POST /api/assets.upload (multipart/form-data: file, label?)': 'file upload alternative to the JSON form',
         'GET /assets/:id': 'original asset bytes',
         'GET /assets/:id/thumb': 'webp thumbnail',

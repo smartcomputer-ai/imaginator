@@ -27,6 +27,13 @@ For the same reason the build writes chunks to `dist/static/`, not the Vite
 default `dist/assets/`, so a server that serves `dist/` never has its
 `/assets/:id` route shadowed.
 
+## Serving under a prefix
+
+Set `IMAGINATOR_BASE_PATH=/imaginator/` when running the web build. The default
+is `/`. Use the same value for dev or preview. In production Caddy strips
+the prefix before forwarding all requests, including deep links, static
+files, API calls, events and images. The upstream server stays at root.
+
 ## Routes
 
 | Route | Page |

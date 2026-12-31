@@ -1,3 +1,4 @@
+import { appUrl } from '@/lib/urls';
 import { commandDefs, type CommandInput, type CommandName, type CommandOutput } from '@imaginator/core';
 import { markUnauthenticated } from './auth';
 
@@ -20,8 +21,6 @@ export class ApiError extends Error {
   }
 }
 
-export const API_BASE = '/api';
-
 /**
  * Typed RPC: `POST /api/<command>` with a JSON body matching the command's
  * input schema. Output is validated against the zod schema in dev only.
@@ -29,7 +28,7 @@ export const API_BASE = '/api';
 export async function call<N extends CommandName>(name: N, input: CommandInput<N>): Promise<CommandOutput<N>> {
   let res: Response;
   try {
-    res = await fetch(`${API_BASE}/${name}`, {
+    res = await fetch(appUrl(`/api/${name}`), {
       method: 'POST',
       headers: { 'content-type': 'application/json', accept: 'application/json' },
       body: JSON.stringify(input ?? {}),

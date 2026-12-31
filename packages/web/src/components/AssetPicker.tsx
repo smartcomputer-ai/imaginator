@@ -1,5 +1,6 @@
+import { assetThumbUrl } from '@/lib/urls';
 import { useRef, useState } from 'react';
-import { assetThumbUrl, INPUT_ROLES, type AssetView, type InputRole } from '@imaginator/core';
+import { INPUT_ROLES, type AssetView, type InputRole } from '@imaginator/core';
 import { Upload } from 'lucide-react';
 import { useAssets } from '@/api/queries';
 import { useUploadFiles } from '@/api/upload';

@@ -1,3 +1,4 @@
+import { appUrl } from '@/lib/urls';
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import { ApiError, type ApiErrorBody } from './client';
 
@@ -42,7 +43,7 @@ export function markUnauthenticated(): void {
 }
 
 async function authFetch(path: string, init?: RequestInit): Promise<Response> {
-  const res = await fetch(`/api/auth/${path}`, { headers: { accept: 'application/json', 'content-type': 'application/json' }, ...init });
+  const res = await fetch(appUrl(`/api/auth/${path}`), { headers: { accept: 'application/json', 'content-type': 'application/json' }, ...init });
   if (!res.ok) {
     const body = (await res.json().catch(() => undefined)) as { error?: ApiErrorBody } | undefined;
     throw new ApiError(res.status, body?.error ?? { message: res.statusText || `HTTP ${res.status}`, code: 'http' });

@@ -55,7 +55,7 @@ describe('http auth', () => {
   });
 
   it('guards commands, assets, events and MCP; accepts the bearer key or a login cookie', async () => {
-    app = await bootApp({ config: { auth: AUTH } });
+    app = await bootApp({ config: { auth: AUTH, mcpEnabled: true } });
     const base = await app.listen(0);
     const bearer = { authorization: 'Bearer k-123' };
 
@@ -109,7 +109,7 @@ describe('http auth', () => {
   });
 
   it('serves MCP to a client that sends the bearer key', async () => {
-    app = await bootApp({ config: { auth: AUTH } });
+    app = await bootApp({ config: { auth: AUTH, mcpEnabled: true } });
     const base = await app.listen(0);
 
     const anonymous = new Client({ name: 'test', version: '0' });

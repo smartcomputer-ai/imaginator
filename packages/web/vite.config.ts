@@ -5,13 +5,20 @@ import { fileURLToPath, URL } from 'node:url';
 
 const SERVER = process.env.IMAGINATOR_SERVER_URL ?? 'http://localhost:4747';
 
+const mount = process.env.IMAGINATOR_BASE_PATH?.trim().replace(/^\/+|\/+$/g, '') ?? '';
+const base = mount ? `/${mount}/` : '/';
+// Vite proxies before stripping its base. Mirror Caddy's upstream paths.
+const rewrite = (path: string) => path.slice(base.length - 1);
+const escapedBase = base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
 /**
  * `/api/*` and `/assets/<id>[/thumb]` go to the Imaginator server. Note the
  * regex: `/assets` alone is the asset library *page* and must stay with the
  * SPA; only `/assets/<something>` is an image served by the API.
  */
 const proxy: Record<string, ProxyOptions> = {
-  '/api': {
+  [`${base}api/`]: {
+    rewrite,
     target: SERVER,
     changeOrigin: true,
     ws: false,
@@ -27,10 +34,11 @@ const proxy: Record<string, ProxyOptions> = {
       });
     },
   },
-  '^/assets/.+': { target: SERVER, changeOrigin: true },
+  [`^${escapedBase}assets/[^/?]+`]: { target: SERVER, changeOrigin: true, rewrite },
 };
 
 export default defineConfig({
+  base,
   plugins: [react(), tailwindcss()],
   resolve: {
     alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) },

@@ -4,7 +4,7 @@
 
 **Work in a grid: prompts are rows, models are columns.** Think, "Excel for image prompts". Any changes to a row or column immediately regenerates the relevant cells in parallel.
 
-Designed to be used by agents via an MCP backend for rapid experimentation. 
+Agents can drive the same grid from a shell using the [CLI](docs/CLI.md). MCP is optional and off by default.
 
 ![Imaginator grid](docs/images/screenshot-1.jpg)
 
@@ -48,7 +48,21 @@ you start Imaginator there. `./ctl.sh up` listens on port 8080.
 New models appear on their own within ten minutes. If the list is empty or a
 provider is missing, the web app says why at the top of the page.
 
-## Connect an agent (MCP)
+## Connect an agent (CLI)
+
+With Node 24, no package install or MCP registration is needed:
+
+```sh
+export IMAGINATOR_URL=http://127.0.0.1:4747  # pnpm dev; omit for the workspace port 8101
+node scripts/cli.mjs --help
+node scripts/cli.mjs collections
+```
+
+For a browser deployment under a prefix, set `IMAGINATOR_BASE_PATH=/imaginator/` in the web build environment and strip that prefix at the reverse proxy. Keep the CLI pointed at the local server directly.
+
+## Optional MCP compatibility
+
+Set `IMAGINATOR_MCP=1` before starting the server to enable the following integration.
 
 The server hosts an MCP endpoint at `http://127.0.0.1:4747/mcp` (Streamable
 HTTP, both the 2026-07-28 and the 2025-era protocol). Claude Code:

@@ -63,7 +63,7 @@ async function waitUntilIdle(client: Client, collection: string, cursor: string,
 
 describe('mcp', () => {
   it('exposes tools, resources, and prompts to a 2025-era client', async () => {
-    app = await bootApp();
+    app = await bootApp({ config: { mcpEnabled: true } });
     const base = await app.listen(0);
     const client = await connect(base);
     expect(client.getServerVersion()?.name).toBe('imaginator');
@@ -108,7 +108,7 @@ describe('mcp', () => {
   });
 
   it('drives the whole loop: create → wait (with progress) → get → view images → iterate', async () => {
-    app = await bootApp();
+    app = await bootApp({ config: { mcpEnabled: true } });
     const base = await app.listen(0);
     const client = await connect(base);
 
@@ -176,7 +176,7 @@ describe('mcp', () => {
   });
 
   it('serves resources, completes template variables, and pushes updates to 2025-era subscribers', async () => {
-    app = await bootApp();
+    app = await bootApp({ config: { mcpEnabled: true } });
     const base = await app.listen(0);
     const client = await connect(base);
 
@@ -213,12 +213,12 @@ describe('mcp', () => {
   });
 
   it('serves the 2026-07-28 protocol on the same endpoint: stateless tools, progress, and listen subscriptions', async () => {
-    app = await bootApp();
+    app = await bootApp({ config: { mcpEnabled: true } });
     const base = await app.listen(0);
     const client = await connect(base, { modern: true });
     expect(client.getNegotiatedProtocolVersion()).toBe(MODERN);
     expect(client.getServerVersion()?.name).toBe('imaginator');
-    expect(app.mcp.sessionCount()).toBe(0);
+    expect(app.mcp?.sessionCount()).toBe(0);
 
     const updates: string[] = [];
     client.setNotificationHandler('notifications/resources/updated', (n) => {
@@ -239,11 +239,11 @@ describe('mcp', () => {
     expect(images(cell)).toHaveLength(1);
     const doc = await client.readResource({ uri: 'imaginator://collections/modern' });
     expect(JSON.parse((doc.contents[0] as { text: string }).text).cells[0].status).toBe('succeeded');
-    expect(app.mcp.sessionCount()).toBe(0);
+    expect(app.mcp?.sessionCount()).toBe(0);
   });
 
   it('uploads assets, reports command errors as tool errors, and manages 2025-era sessions', async () => {
-    app = await bootApp();
+    app = await bootApp({ config: { mcpEnabled: true } });
     const base = await app.listen(0);
     const client = await connect(base);
 
@@ -275,13 +275,13 @@ describe('mcp', () => {
     expect(res.status).toBe(404);
     const noInit = await fetch(`${base}/mcp`, { method: 'POST', headers, body: listBody });
     expect(noInit.status).toBe(400);
-    expect(app.mcp.sessionCount()).toBe(1);
+    expect(app.mcp?.sessionCount()).toBe(1);
     await transports.get(client)!.terminateSession();
-    expect(app.mcp.sessionCount()).toBe(0);
+    expect(app.mcp?.sessionCount()).toBe(0);
   });
 
   it('bridges stdio to the running server', async () => {
-    app = await bootApp();
+    app = await bootApp({ config: { mcpEnabled: true } });
     const base = await app.listen(0);
     const client = new Client({ name: 'stdio-test', version: '0.0.0' });
     const transport = new StdioClientTransport({
@@ -298,6 +298,6 @@ describe('mcp', () => {
     const created = structured<{ cursor: string }>(await call(client, 'create_collection', { slug: 'stdio', columns: [{ model: 'mock/fast' }], rows: [{ prompt: 'hi' }] }));
     const waited = structured<{ changed: boolean }>(await call(client, 'wait_for_collection', { collection: 'stdio', cursor: created.cursor, timeoutMs: 10_000 }));
     expect(waited.changed).toBe(true);
-    expect(app.mcp.sessionCount()).toBe(1);
+    expect(app.mcp?.sessionCount()).toBe(1);
   }, 30_000);
 });

@@ -1,3 +1,4 @@
+import { appUrl } from '@/lib/urls';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router';
 import { slugify, type CollectionStatus } from '@imaginator/core';
@@ -146,7 +147,7 @@ export function CollectionsPage() {
                 onClick={(e) => {
                   // Links and buttons inside the row keep their own behaviour.
                   if ((e.target as HTMLElement).closest('a, button')) return;
-                  if (e.metaKey || e.ctrlKey) window.open(`/c/${c.slug}`, '_blank');
+                  if (e.metaKey || e.ctrlKey) window.open(appUrl(`/c/${c.slug}`), '_blank');
                   else navigate(`/c/${c.slug}`);
                 }}
               >

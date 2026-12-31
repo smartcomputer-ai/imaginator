@@ -1,3 +1,4 @@
+import { eventsUrl } from '@/lib/urls';
 import { useEffect, useSyncExternalStore } from 'react';
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import type { ImaginatorEvent } from '@imaginator/core';
@@ -106,8 +107,7 @@ function makeInvalidator(qc: QueryClient) {
 export function useEvents(collection?: string): void {
   const qc = useQueryClient();
   useEffect(() => {
-    const url = collection ? `/api/events?collection=${encodeURIComponent(collection)}` : '/api/events';
-    const es = new EventSource(url);
+    const es = new EventSource(eventsUrl(collection));
     const inv = makeInvalidator(qc);
     let hadError = false;
 

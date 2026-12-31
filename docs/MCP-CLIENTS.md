@@ -1,5 +1,10 @@
 # MCP clients: what they actually support
 
+Imaginator disables MCP by default. Set `IMAGINATOR_MCP=1` in the server
+environment or the repository's `.env` and restart the server to enable
+`/mcp`. The [stdio bridge](../packages/server/README.md#mcp) also needs
+this endpoint. Running `pnpm mcp` alone does not enable it.
+
 Research snapshot from 2026-09-10, gathered while designing Imaginator's MCP
 server (DESIGN §6.1). It answers the questions that decide how an
 image-producing server should behave: which clients let the model see images

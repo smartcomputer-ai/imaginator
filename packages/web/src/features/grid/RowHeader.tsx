@@ -1,6 +1,7 @@
+import { assetThumbUrl } from '@/lib/urls';
 import { useState } from 'react';
 import { Link } from 'react-router';
-import { assetThumbUrl, INPUT_ROLES, isRef, type CommonSettings, type Input as RowInputRef, type InputRole, type Row } from '@imaginator/core';
+import { INPUT_ROLES, isRef, type CommonSettings, type Input as RowInputRef, type InputRole, type Row } from '@imaginator/core';
 import { ChevronDown, ChevronUp, Columns3, Copy, CornerDownRight, ImagePlus, MoreHorizontal, Pause, Play, Settings2, StickyNote, Trash2, X } from 'lucide-react';
 import { ReferencePicker } from '@/components/ReferencePicker';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';

@@ -27,6 +27,8 @@ export interface ServerConfig {
   host: string;
   /** Images that are made at the same time. */
   concurrency: number;
+  /** Serve MCP over Streamable HTTP only when explicitly enabled. */
+  mcpEnabled: boolean;
   /** Where images come from. Absent: the mock models, which cost nothing. */
   lightspeed?: LightspeedConfig;
   /** Reconciler debounce in ms. */
@@ -120,6 +122,7 @@ export function loadConfig(overrides: ConfigOverrides = {}, env: NodeJS.ProcessE
   const config: ServerConfig = {
     dataDir: path.resolve(REPO_ROOT, dataDirRaw),
     port: intEnv(env, 'IMAGINATOR_PORT', 4747),
+    mcpEnabled: env.IMAGINATOR_MCP === '1',
     host: env.IMAGINATOR_HOST ?? '127.0.0.1',
     concurrency: intEnv(env, 'IMAGINATOR_CONCURRENCY', 8),
     ...(lightspeed ? { lightspeed } : {}),

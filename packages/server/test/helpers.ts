@@ -15,6 +15,9 @@ export function tempDir(): string {
 }
 
 export const TEST_CONFIG: ConfigOverrides = {
+  // Never inherit a live backend or credentials from the server container.
+  lightspeed: undefined,
+  auth: undefined,
   log: () => {},
   reconcileDebounceMs: 25,
   retryBackoffMs: 5,

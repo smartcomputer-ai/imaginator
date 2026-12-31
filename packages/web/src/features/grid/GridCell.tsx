@@ -1,5 +1,6 @@
+import { assetThumbUrl, appUrl } from '@/lib/urls';
 import { Link } from 'react-router';
-import { assetThumbUrl, isActiveStatus, type CellStatus, type CellView, type GenerationStatus } from '@imaginator/core';
+import { isActiveStatus, type CellStatus, type CellView, type GenerationStatus } from '@imaginator/core';
 import { Hand, Pin, RefreshCw, RotateCcw, X } from 'lucide-react';
 import { useCommand } from '@/api/queries';
 import { StatusBadge } from '@/components/StatusBadge';
@@ -20,7 +21,7 @@ export function GridCell({ slug, cell, size, selected }: { slug: string; cell: C
   if (!cell) return <div className="text-[11px] text-muted-foreground">–</div>;
   const status = cell.status;
   const active = isCellActive(status);
-  const thumbs = cell.thumbnails.length ? cell.thumbnails : cell.outputs.map(assetThumbUrl);
+  const thumbs = cell.thumbnails.length ? cell.thumbnails.map(appUrl) : cell.outputs.map(assetThumbUrl);
   // A current success (or a stale older one) shows even while the latest attempt is failing or running.
   const hasImage = thumbs.length > 0 && status !== 'skipped';
   const tooltip = cell.error?.message ?? cell.blocked ?? (status === 'skipped' ? `Row ${cell.row} does not run in column ${cell.column}` : undefined);

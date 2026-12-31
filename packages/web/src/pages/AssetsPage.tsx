@@ -1,6 +1,7 @@
+import { assetThumbUrl, assetUrl, appUrl } from '@/lib/urls';
 import { useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router';
-import { assetThumbUrl, assetUrl, type AssetView } from '@imaginator/core';
+import type { AssetView } from '@imaginator/core';
 import { Copy, ImagePlus, Upload } from 'lucide-react';
 import { useEscapeTo } from '@/lib/useEscapeTo';
 import { useEvents } from '@/api/events';
@@ -140,8 +141,8 @@ function AssetCard({ asset, focused, onAddToRow }: { asset: AssetView; focused: 
         e.dataTransfer.effectAllowed = 'copy';
       }}
     >
-      <a href={asset.url || assetUrl(asset.id)} target="_blank" rel="noreferrer" className="relative block aspect-square bg-muted">
-        <img src={asset.thumbUrl || assetThumbUrl(asset.id)} alt={asset.label ?? asset.id} className="size-full object-cover" loading="lazy" draggable={false} />
+      <a href={asset.url ? appUrl(asset.url) : assetUrl(asset.id)} target="_blank" rel="noreferrer" className="relative block aspect-square bg-muted">
+        <img src={asset.thumbUrl ? appUrl(asset.thumbUrl) : assetThumbUrl(asset.id)} alt={asset.label ?? asset.id} className="size-full object-cover" loading="lazy" draggable={false} />
         <Badge variant={asset.origin.type === 'upload' ? 'blue' : 'violet'} className="absolute left-1 top-1">
           {asset.origin.type === 'upload' ? 'upload' : 'generated'}
         </Badge>

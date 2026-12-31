@@ -138,7 +138,11 @@ Errors are `{ "error": { "message", "code", "issues"? } }` with 400
 
 ## MCP
 
-The same process serves MCP over **Streamable HTTP** at `POST|GET|DELETE /mcp`
+MCP is off by default. Set `IMAGINATOR_MCP=1` on the server and restart it
+before connecting an HTTP client or running the stdio bridge. With MCP off,
+`/mcp` returns 404 and the server skips loading the MCP SDK.
+
+When enabled, the same process serves MCP over **Streamable HTTP** at `POST|GET|DELETE /mcp`
 using the official TypeScript SDK v2 (`@modelcontextprotocol/server`). Two
 protocol eras share the endpoint, routed by the SDK's own `isLegacyRequest`:
 
